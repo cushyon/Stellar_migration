@@ -31,7 +31,9 @@ export interface Config {
     routerId: string;
     engineUrl: string;
     engineHttpHosts: string[];
+    engineToken: string;
     engineTimeoutMs: number;
+    engineSumTolerancePct: number;
     operatorSecret: string;
     operatorPublicKey: string;
     driftBps: number;
@@ -59,6 +61,11 @@ export interface Config {
     alertFailedCycles: number | undefined;
     healthStaleSeconds: number | undefined;
     maxSeconds: number | undefined;
+  };
+  /// The position reconcile is on only when the two values are set.
+  reconcile: {
+    everyCycles: number | undefined;
+    addressesPerRun: number | undefined;
   };
   warnings: string[];
 }
@@ -95,6 +102,14 @@ export function assertSafeUrl(name: string, value: string, httpHosts: readonly s
   const accepted = LOCAL_HOSTS.concat(httpHosts.map((h) => h.toLowerCase()));
   if (accepted.includes(host)) return;
   throw new Error(`${name} uses http:// for a host that is not local. Use https://.`);
+}
+
+function isLocalUrl(value: string): boolean {
+  try {
+    return LOCAL_HOSTS.includes(new URL(value).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
 }
 
 function isWebUrl(value: string): boolean {
@@ -310,6 +325,18 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     );
   }
 
+  // Never in a message. The engine refuses a token of under 32 characters.
+  const NO_TOKEN = " The keeper calls the engine with no token.";
+  let engineToken = text("STRATEGY_ENGINE_TOKEN") ?? "";
+  if (engineToken && !/^[\x21-\x7e]{32,}$/.test(engineToken)) {
+    strict("STRATEGY_ENGINE_TOKEN must have 32 characters or more, with no space and only ASCII characters.", NO_TOKEN);
+    engineToken = "";
+  } else if (!engineToken && mainnet) {
+    problems.push("STRATEGY_ENGINE_TOKEN has no value. On mainnet the keeper does not call the engine without it.");
+  } else if (!engineToken && !isLocalUrl(engineUrl)) {
+    warnings.push("STRATEGY_ENGINE_TOKEN has no value." + NO_TOKEN);
+  }
+
   // Operator key. Never commit it. Without it the keeper skips its cycle.
   const operatorSecret = text("KEEPER_OPERATOR_SECRET") ?? "";
   const operatorPublicKey = text("KEEPER_OPERATOR_PUBLIC") ?? "";
@@ -354,7 +381,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     routerId,
     engineUrl,
     engineHttpHosts,
+    engineToken,
     engineTimeoutMs: number("STRATEGY_ENGINE_TIMEOUT_MS", { fallback: 15_000, integer: true, min: 1 }),
+    // The two percentages of an engine answer must add up to 100, with this room.
+    // PARAM: risk parameter, set per deployment.
+    engineSumTolerancePct: number("KEEPER_ENGINE_SUM_TOLERANCE_PCT", { fallback: 1, param: true, min: 0, max: 100 }),
     operatorSecret,
     operatorPublicKey,
     // Rebalance only when the gap to the target is at least this large.
@@ -422,7 +453,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const WATCHDOG = "The watchdog";
   // PARAM: risk parameter, set per deployment.
   const cycle = {
-    alertFailedCycles: threshold("ALERT_FAILED_CYCLES", "The alert cycle_failing"),
+    alertFailedCycles: threshold("ALERT_FAILED_CYCLES", "Each alert for failures in a row (cycle_failing, engine_down)"),
     healthStaleSeconds: threshold("HEALTH_STALE_SECONDS", "The 503 answer of /health for old data"),
     maxSeconds: threshold("CYCLE_MAX_SECONDS", WATCHDOG),
   };
@@ -431,6 +462,16 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     strict("CYCLE_MAX_SECONDS must be longer than KEEPER_CONFIRM_TIMEOUT_MS.", ` ${WATCHDOG} is off.`);
     if (!mainnet) cycle.maxSeconds = undefined;
   }
+
+  const RECONCILE = "The position reconcile";
+  // PARAM: risk parameter, set per deployment.
+  const everyCycles = threshold("RECONCILE_EVERY_CYCLES", RECONCILE);
+  const reconcile = {
+    everyCycles,
+    // On testnet one warning line says that the feature is off.
+    addressesPerRun:
+      everyCycles === undefined && !mainnet ? undefined : threshold("RECONCILE_ADDRESSES_PER_RUN", RECONCILE),
+  };
 
   if (problems.length > 0) throw new ConfigError(problems);
 
@@ -451,6 +492,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     referral,
     alerts,
     cycle,
+    reconcile,
     warnings,
   };
 }
@@ -465,7 +507,7 @@ function hostOf(url: string): string {
 
 /// Lines for the start log. No secret: a URL shows only its host.
 export function describeConfig(config: Config): string[] {
-  const { keeper, alerts, poolAlign, cycle } = config;
+  const { keeper, alerts, poolAlign, cycle, reconcile } = config;
   const orOff = (value: number | undefined, unit: string) => (value === undefined ? "off" : `${value} ${unit}`);
   return [
     `network ${config.network}, RPC host ${hostOf(config.rpcUrl)}, RPC timeout ${config.rpcTimeoutMs} ms`,
@@ -473,11 +515,15 @@ export function describeConfig(config: Config): string[] {
       `start ledger ${config.startLedger ?? "not set"}, cycle every ${config.cronIntervalSeconds} s`,
     `keeper ${keeper.enabled ? "on" : "off"}, keeper vault ${keeper.vaultId}, ` +
       `router ${keeper.routerId || "not set"}, operator ${keeper.operatorPublicKey || "not set"}, ` +
-      `signing key ${keeper.operatorSecret ? "set" : "not set"}, engine host ${hostOf(keeper.engineUrl)}`,
+      `signing key ${keeper.operatorSecret ? "set" : "not set"}, engine host ${hostOf(keeper.engineUrl)}, ` +
+      `engine token ${keeper.engineToken ? "set" : "not set"}`,
     `pool alignment ${poolAlign.enabled ? "on" : "off"}, alert label ${alerts.label}, ` +
       `Telegram ${alerts.telegramBotToken && alerts.telegramChatId ? "set" : "not set"}, ` +
       `webhook ${alerts.webhookUrl ? "set" : "not set"}`,
-    `alert cycle_failing after ${orOff(cycle.alertFailedCycles, "failed cycles")}, ` +
+    `alerts cycle_failing and engine_down after ${orOff(cycle.alertFailedCycles, "failures in a row")}, ` +
       `/health 503 after ${orOff(cycle.healthStaleSeconds, "s")}, watchdog after ${orOff(cycle.maxSeconds, "s")}`,
+    reconcile.everyCycles !== undefined && reconcile.addressesPerRun !== undefined
+      ? `position reconcile every ${reconcile.everyCycles} cycles, ${reconcile.addressesPerRun} addresses for each run`
+      : "position reconcile off",
   ];
 }

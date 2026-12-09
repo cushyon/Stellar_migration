@@ -10,6 +10,8 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { config } from "./config.js";
+import type { EventSource } from "./ingest.js";
+import type { ShareReads } from "./positionReconcile.js";
 
 export const server = new rpc.Server(config.rpcUrl, {
   allowHttp: config.rpcUrl.startsWith("http://"),
@@ -29,6 +31,15 @@ export async function readContract(
   method: string,
   args: xdr.ScVal[] = []
 ): Promise<unknown> {
+  return (await readContractAt(contractId, method, args)).value;
+}
+
+/// The same read, with the ledger that the RPC server used for the simulation.
+export async function readContractAt(
+  contractId: string,
+  method: string,
+  args: xdr.ScVal[] = []
+): Promise<{ value: unknown; ledger: number }> {
   const contract = new Contract(contractId);
   const account = new Account(simSource, "0");
   const tx = new TransactionBuilder(account, {
@@ -44,7 +55,7 @@ export async function readContract(
     throw new Error(`simulate ${method} failed: ${sim.error}`);
   }
   const retval = sim.result?.retval;
-  return retval ? scValToNative(retval) : null;
+  return { value: retval ? scValToNative(retval) : null, ledger: sim.latestLedger };
 }
 
 /// Run `reads` between two reads of the share supply, and accept the result
@@ -69,6 +80,31 @@ export async function readWithSupply<T>(
 export function addressArg(addr: string): xdr.ScVal {
   return new Address(addr).toScVal();
 }
+
+/// The event reads of the ingest for one contract, on the RPC server of the service.
+export function eventSource(contractId: string): EventSource {
+  const filters = [{ type: "contract" as const, contractIds: [contractId] }];
+  return {
+    latestLedger,
+    oldestLedger: async () => {
+      const oldest = (await server.getHealth()).oldestLedger;
+      return Number.isInteger(oldest) && oldest > 0 ? oldest : null;
+    },
+    getEvents: (request) => server.getEvents({ ...request, filters }),
+  };
+}
+
+/// The share reads of the reconcile, each with the ledger of its simulation.
+export const shareReads: ShareReads = {
+  totalSupply: async (vault) => {
+    const read = await readContractAt(vault, "total_supply");
+    return { value: BigInt(read.value as bigint), ledger: read.ledger };
+  },
+  balance: async (vault, address) => {
+    const read = await readContractAt(vault, "balance", [addressArg(address)]);
+    return { value: BigInt(read.value as bigint), ledger: read.ledger };
+  },
+};
 
 /// Reflector `Asset::Other(Symbol)` = Vec[Symbol("Other"), Symbol(sym)].
 function reflectorAssetOther(sym: string): xdr.ScVal {

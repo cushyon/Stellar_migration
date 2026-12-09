@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
-import { Prisma } from "@prisma/client";
 import { Keypair } from "@stellar/stellar-sdk";
 import { prisma } from "./db.js";
 import { config } from "./config.js";
-import type { DecodedEvent } from "./decode.js";
+import { publicRewardStatus } from "./referralRewards.js";
 
 /// Referral without a contract change.
 ///
@@ -148,82 +147,6 @@ export async function claimReferral(
   return { ok: true, referrer: owner.address, alreadyBound: false };
 }
 
-/// Link the first deposit of a referred wallet to its binding. Runs before the
-/// share delta of the event is applied, so a binding without a deposit stays
-/// without one until the wallet really deposits. Only a referral with a deposit
-/// earns rewards.
-export async function attributeDeposit(ev: DecodedEvent, log?: Log): Promise<void> {
-  const vault = ev.contractId;
-  const receiver = String(ev.topics[2]);
-  const referral = await prisma.referral.findUnique({
-    where: { vault_referee: { vault, referee: receiver } },
-  });
-  if (!referral || referral.depositTx) return;
-  await prisma.referral.update({
-    where: { vault_referee: { vault, referee: receiver } },
-    data: { depositTx: ev.txHash, ledger: ev.ledger, ts: ev.ts },
-  });
-  log?.info(`[referral] first deposit of ${receiver} linked to ${referral.referrer} (tx ${ev.txHash})`);
-}
-
-/// Credit the referrers for one `fees` event. Runs before the share delta of
-/// the event is applied, so the positions and their sum are the holdings that
-/// the fee diluted. Idempotent: one reward row per (fee event, referee).
-export async function rewardFeeEvent(ev: DecodedEvent, log?: Log): Promise<void> {
-  const vault = ev.contractId;
-  const d = ev.data as unknown[];
-  const mgmtFee = BigInt(String(d[0]));
-  const perfFee = BigInt(String(d[1]));
-  const minted = BigInt(String(d[2]));
-  if (perfFee <= 0n || minted <= 0n) return;
-  // Only the performance part of the minted shares is shared.
-  const perfShares = (minted * perfFee) / (mgmtFee + perfFee);
-
-  const referrals = await prisma.referral.findMany({ where: { vault, depositTx: { not: null } } });
-  if (referrals.length === 0) return;
-
-  // The share supply that the fee diluted. The snapshot reads `total_supply`
-  // from the contract every cycle, so it stays right even when the event
-  // history has a hole; the sum of the positions is the fallback.
-  const snapshot = await prisma.vaultSnapshot.findFirst({
-    where: { contractId: vault, ledger: { lte: ev.ledger } },
-    orderBy: { ledger: "desc" },
-  });
-  let supply = BigInt(snapshot?.totalShares.toString() ?? "0");
-  if (supply <= 0n) {
-    const agg = await prisma.userPosition.aggregate({ where: { vault }, _sum: { shares: true } });
-    supply = BigInt(agg._sum.shares?.toString() ?? "0");
-  }
-  if (supply <= 0n) return;
-
-  const shareBps = BigInt(config.referral.referrerShareBps);
-  for (const r of referrals) {
-    const position = await prisma.userPosition.findUnique({
-      where: { vault_address: { vault, address: r.referee } },
-    });
-    const held = position ? BigInt(position.shares.toString()) : 0n;
-    if (held <= 0n) continue;
-    const refereePart = (perfShares * held) / supply;
-    const reward = (refereePart * shareBps) / 10_000n;
-    if (reward <= 0n) continue;
-    try {
-      await prisma.referralReward.create({
-        data: {
-          vault,
-          feeEventId: ev.id,
-          referrer: r.referrer,
-          referee: r.referee,
-          shares: new Prisma.Decimal(reward.toString()),
-          ts: ev.ts,
-        },
-      });
-      log?.info(`[referral] ${r.referrer} earns ${reward} shares from the fee of ${r.referee} (event ${ev.id})`);
-    } catch (e: any) {
-      if (e?.code !== "P2002") throw e; // already credited
-    }
-  }
-}
-
 /// What the API serves for one wallet: its code, who it referred, what it
 /// earned, and who referred it. The proof of each binding is included, so a
 /// reader can repeat the signature check.
@@ -233,7 +156,9 @@ export async function referralSummary(address: string) {
   const rewards = await prisma.referralReward.findMany({ where: { referrer: address }, orderBy: { ts: "desc" } });
   const referredBy = await prisma.referral.findFirst({ where: { referee: address } });
   const sum = (status: string) =>
-    rewards.filter((r) => r.status === status).reduce((acc, r) => acc + BigInt(r.shares.toString()), 0n);
+    rewards
+      .filter((r) => publicRewardStatus(r.status) === status)
+      .reduce((acc, r) => acc + BigInt(r.shares.toString()), 0n);
   return {
     address,
     code: code?.code ?? null,
@@ -254,7 +179,7 @@ export async function referralSummary(address: string) {
         referee: r.referee,
         feeEventId: r.feeEventId,
         shares: r.shares.toString(),
-        status: r.status,
+        status: publicRewardStatus(r.status),
         payoutTx: r.payoutTx,
         ts: r.ts,
       })),

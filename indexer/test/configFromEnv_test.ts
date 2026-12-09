@@ -12,6 +12,8 @@ const TESTNET_XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 // A valid contract id that no contract has.
 const fakeContract = (byte: number) => StrKey.encodeContract(Buffer.alloc(32, byte));
 
+const ENGINE_TOKEN = "test-only-token-0123456789abcdefgh";
+
 type Env = Record<string, string | undefined>;
 
 function testnetEnv(extra: Env = {}): Env {
@@ -34,6 +36,8 @@ function mainnetEnv(extra: Env = {}): Env {
     BASE_ASSET_ID: fakeContract(2),
     START_LEDGER: "1000",
     STRATEGY_ENGINE_URL: "https://engine.example.invalid",
+    STRATEGY_ENGINE_TOKEN: ENGINE_TOKEN,
+    KEEPER_ENGINE_SUM_TOLERANCE_PCT: "0.5",
     CRON_INTERVAL_SECONDS: "30",
     KEEPER_DRIFT_BPS: "1",
     KEEPER_SLIPPAGE_BPS: "2",
@@ -46,11 +50,19 @@ function mainnetEnv(extra: Env = {}): Env {
     ALERT_FAILED_CYCLES: "7",
     HEALTH_STALE_SECONDS: "8",
     CYCLE_MAX_SECONDS: "90",
+    RECONCILE_EVERY_CYCLES: "9",
+    RECONCILE_ADDRESSES_PER_RUN: "10",
     ...extra,
   };
 }
 
-const THRESHOLDS: Env = { ALERT_FAILED_CYCLES: "3", HEALTH_STALE_SECONDS: "300", CYCLE_MAX_SECONDS: "600" };
+const THRESHOLDS: Env = {
+  ALERT_FAILED_CYCLES: "3",
+  HEALTH_STALE_SECONDS: "300",
+  CYCLE_MAX_SECONDS: "600",
+  RECONCILE_EVERY_CYCLES: "12",
+  RECONCILE_ADDRESSES_PER_RUN: "25",
+};
 
 function problemsOf(env: Env): readonly string[] {
   try {
@@ -93,7 +105,9 @@ describe("testnet", () => {
       routerId: "",
       engineUrl: "http://localhost:8000",
       engineHttpHosts: [],
+      engineToken: "",
       engineTimeoutMs: 15000,
+      engineSumTolerancePct: 1,
       operatorSecret: "",
       operatorPublicKey: "",
       driftBps: 100,
@@ -213,6 +227,8 @@ describe("mainnet", () => {
     assert.equal(config.networkPassphrase, "Public Global Stellar Network ; September 2015");
     assert.equal(config.startLedger, 1000);
     assert.equal(config.keeper.feeStroops, "5");
+    assert.equal(config.keeper.engineToken, ENGINE_TOKEN);
+    assert.equal(config.keeper.engineSumTolerancePct, 0.5);
     assert.equal(config.poolAlign.enabled, false);
     assert.equal(config.poolAlign.faucetUrl, "");
     assert.deepEqual(config.warnings, []);
@@ -283,10 +299,13 @@ describe("mainnet", () => {
       "KEEPER_REJECT_BACKOFF_SECONDS",
       "KEEPER_FEE_STROOPS",
       "KEEPER_CUSHION_ALERT_PCT",
+      "KEEPER_ENGINE_SUM_TOLERANCE_PCT",
       "REFERRAL_REFERRER_SHARE_BPS",
       "ALERT_FAILED_CYCLES",
       "HEALTH_STALE_SECONDS",
       "CYCLE_MAX_SECONDS",
+      "RECONCILE_EVERY_CYCLES",
+      "RECONCILE_ADDRESSES_PER_RUN",
     ];
     for (const name of params) {
       const problems = problemsOf(mainnetEnv({ [name]: undefined }));
@@ -326,6 +345,8 @@ describe("mainnet", () => {
       "START_LEDGER",
       "TESTNET_POOL_ALIGN",
       "STRATEGY_ENGINE_URL",
+      "STRATEGY_ENGINE_TOKEN",
+      "KEEPER_ENGINE_SUM_TOLERANCE_PCT",
       "KEEPER_FEE_STROOPS",
       "KEEPER_DRIFT_BPS",
       "KEEPER_SLIPPAGE_BPS",
@@ -337,13 +358,15 @@ describe("mainnet", () => {
       "ALERT_FAILED_CYCLES",
       "HEALTH_STALE_SECONDS",
       "CYCLE_MAX_SECONDS",
+      "RECONCILE_EVERY_CYCLES",
+      "RECONCILE_ADDRESSES_PER_RUN",
     ]) {
       assert.equal(mentions(problems, name).length, 1, `one problem for ${name}`);
     }
-    assert.equal(problems.length, 19);
+    assert.equal(problems.length, 23);
     const error = new ConfigError(problems);
-    assert.equal(error.message.split("\n").length, 20);
-    assert.match(error.message, /^The configuration is refused\. Problems: 19\.\n- /);
+    assert.equal(error.message.split("\n").length, 24);
+    assert.match(error.message, /^The configuration is refused\. Problems: 23\.\n- /);
   });
 });
 
@@ -414,6 +437,12 @@ describe("formats, with the mainnet rules", () => {
       "KEEPER_FEE_STROOPS must be a whole number of stroops, 1 or more.",
     ]);
     assert.deepEqual(problemsOf(mainnetEnv({ PORT: "70000" })), ["PORT must be 65535 or less."]);
+    assert.deepEqual(problemsOf(mainnetEnv({ KEEPER_ENGINE_SUM_TOLERANCE_PCT: "-1" })), [
+      "KEEPER_ENGINE_SUM_TOLERANCE_PCT must be 0 or more.",
+    ]);
+    assert.deepEqual(problemsOf(mainnetEnv({ KEEPER_ENGINE_SUM_TOLERANCE_PCT: "101" })), [
+      "KEEPER_ENGINE_SUM_TOLERANCE_PCT must be 100 or less.",
+    ]);
   });
 
   test("the cycle interval must give a valid cron expression", () => {
@@ -470,14 +499,18 @@ describe("a fault on testnet", () => {
     assert.equal(config.poolAlign.enabled, true);
     assert.equal(config.startLedger, 5895834);
     assert.deepEqual(config.cycle, { alertFailedCycles: undefined, healthStaleSeconds: undefined, maxSeconds: undefined });
-    assert.equal(config.warnings.length, 6);
+    assert.equal(config.keeper.engineToken, "");
+    assert.deepEqual(config.reconcile, { everyCycles: undefined, addressesPerRun: undefined });
+    assert.equal(config.warnings.length, 8);
     for (const name of [
       "STELLAR_NETWORK",
       "STRATEGY_ENGINE_URL",
+      "STRATEGY_ENGINE_TOKEN",
       "No alert channel",
       "ALERT_FAILED_CYCLES",
       "HEALTH_STALE_SECONDS",
       "CYCLE_MAX_SECONDS",
+      "RECONCILE_EVERY_CYCLES",
     ]) {
       assert.equal(mentions(config.warnings, name).length, 1, `one warning for ${name}`);
     }
@@ -537,6 +570,57 @@ describe("a fault on testnet", () => {
   });
 });
 
+describe("the engine token", () => {
+  const PUBLIC_ENGINE = "https://engine.example.invalid";
+
+  test("on testnet a local engine needs no token and gives no warning", () => {
+    for (const url of [undefined, "http://localhost:8000", "http://127.0.0.1:8000"]) {
+      const config = loadConfig(testnetEnv({ STRATEGY_ENGINE_URL: url }));
+      assert.equal(config.keeper.engineToken, "");
+      assert.equal(mentions(config.warnings, "STRATEGY_ENGINE_TOKEN").length, 0);
+    }
+  });
+
+  test("on testnet an engine on another host with no token gives one warning, and the start goes on", () => {
+    for (const token of [undefined, "", "   "]) {
+      const config = loadConfig(testnetEnv({ STRATEGY_ENGINE_URL: PUBLIC_ENGINE, STRATEGY_ENGINE_TOKEN: token }));
+      assert.equal(config.keeper.engineToken, "");
+      assert.deepEqual(mentions(config.warnings, "STRATEGY_ENGINE_TOKEN"), [
+        "STRATEGY_ENGINE_TOKEN has no value. The keeper calls the engine with no token.",
+      ]);
+    }
+  });
+
+  test("a token is kept, with no warning", () => {
+    const config = loadConfig(testnetEnv({ STRATEGY_ENGINE_URL: PUBLIC_ENGINE, STRATEGY_ENGINE_TOKEN: ` ${ENGINE_TOKEN} ` }));
+    assert.equal(config.keeper.engineToken, ENGINE_TOKEN);
+    assert.equal(mentions(config.warnings, "STRATEGY_ENGINE_TOKEN").length, 0);
+  });
+
+  test("on mainnet no token is refused, also for a local engine", () => {
+    for (const url of [PUBLIC_ENGINE, "http://localhost:8000"]) {
+      assert.deepEqual(problemsOf(mainnetEnv({ STRATEGY_ENGINE_URL: url, STRATEGY_ENGINE_TOKEN: undefined })), [
+        "STRATEGY_ENGINE_TOKEN has no value. On mainnet the keeper does not call the engine without it.",
+      ]);
+    }
+  });
+
+  test("a token that the engine cannot accept is refused on mainnet and not used on testnet", () => {
+    for (const bad of ["x".repeat(31), `${"x".repeat(20)} ${"y".repeat(20)}`, `${"x".repeat(32)}\u00e9`]) {
+      const problems = problemsOf(mainnetEnv({ STRATEGY_ENGINE_TOKEN: bad }));
+      assert.equal(problems.length, 1);
+      assert.match(problems[0], /^STRATEGY_ENGINE_TOKEN must have 32 characters or more/);
+      assert.ok(!problems[0].includes(bad));
+
+      const config = loadConfig(testnetEnv({ STRATEGY_ENGINE_URL: PUBLIC_ENGINE, STRATEGY_ENGINE_TOKEN: bad }));
+      assert.equal(config.keeper.engineToken, "");
+      assert.equal(mentions(config.warnings, "STRATEGY_ENGINE_TOKEN").length, 1);
+      assert.ok(!config.warnings.join("\n").includes(bad));
+    }
+    assert.equal(loadConfig(mainnetEnv({ STRATEGY_ENGINE_TOKEN: "x".repeat(32) })).keeper.engineToken, "x".repeat(32));
+  });
+});
+
 describe("the cycle thresholds", () => {
   test("with a value, each threshold is on", () => {
     assert.deepEqual(loadConfig(testnetEnv(THRESHOLDS)).cycle, {
@@ -561,6 +645,45 @@ describe("the cycle thresholds", () => {
     assert.equal(config.cycle.maxSeconds, undefined);
     assert.equal(mentions(config.warnings, "CYCLE_MAX_SECONDS").length, 1);
     assert.equal(loadConfig(mainnetEnv({ ...short, CYCLE_MAX_SECONDS: "61" })).cycle.maxSeconds, 61);
+  });
+});
+
+describe("the position reconcile thresholds", () => {
+  test("with the two values, the reconcile is on", () => {
+    assert.deepEqual(loadConfig(testnetEnv(THRESHOLDS)).reconcile, { everyCycles: 12, addressesPerRun: 25 });
+    assert.deepEqual(loadConfig(mainnetEnv()).reconcile, { everyCycles: 9, addressesPerRun: 10 });
+    assert.ok(describeConfig(loadConfig(mainnetEnv())).includes("position reconcile every 9 cycles, 10 addresses for each run"));
+  });
+
+  test("on testnet no value turns the reconcile off, with one warning line", () => {
+    for (const env of [{}, { RECONCILE_ADDRESSES_PER_RUN: "25" }]) {
+      const config = loadConfig(testnetEnv(env));
+      assert.equal(config.reconcile.everyCycles, undefined);
+      assert.equal(config.reconcile.addressesPerRun, undefined);
+      assert.deepEqual(mentions(config.warnings, "RECONCILE"), [
+        "RECONCILE_EVERY_CYCLES has no value. The position reconcile is off.",
+      ]);
+      assert.ok(describeConfig(config).includes("position reconcile off"));
+    }
+  });
+
+  test("on testnet one value of the two, or a wrong value, is off with one warning line", () => {
+    const half = loadConfig(testnetEnv({ RECONCILE_EVERY_CYCLES: "12" }));
+    assert.deepEqual(half.reconcile, { everyCycles: 12, addressesPerRun: undefined });
+    assert.deepEqual(mentions(half.warnings, "RECONCILE"), [
+      "RECONCILE_ADDRESSES_PER_RUN has no value. The position reconcile is off.",
+    ]);
+    assert.ok(describeConfig(half).includes("position reconcile off"));
+
+    const wrong = loadConfig(testnetEnv({ RECONCILE_EVERY_CYCLES: "0", RECONCILE_ADDRESSES_PER_RUN: "25" }));
+    assert.equal(wrong.reconcile.everyCycles, undefined);
+    assert.equal(mentions(wrong.warnings, "RECONCILE").length, 1);
+  });
+
+  test("on mainnet a wrong value is refused", () => {
+    assert.deepEqual(problemsOf(mainnetEnv({ RECONCILE_ADDRESSES_PER_RUN: "1.5" })), [
+      "RECONCILE_ADDRESSES_PER_RUN must be a whole number, 1 or more.",
+    ]);
   });
 });
 
@@ -603,9 +726,18 @@ describe("describeConfig", () => {
     assert.ok(lines.includes("network mainnet"));
     assert.ok(lines.includes("RPC host rpc.example.invalid"));
     assert.ok(lines.includes(operator.publicKey()));
-    for (const secret of [operator.secret(), "some-key", "telegram-token", "postgresql://", "db.example.invalid"]) {
+    assert.ok(lines.includes("engine token set"));
+    for (const secret of [
+      operator.secret(),
+      ENGINE_TOKEN,
+      "some-key",
+      "telegram-token",
+      "postgresql://",
+      "db.example.invalid",
+    ]) {
       assert.ok(!lines.includes(secret), `the start lines must not hold ${secret}`);
     }
+    assert.ok(describeConfig(loadConfig(testnetEnv())).join("\n").includes("engine token not set"));
   });
 });
 

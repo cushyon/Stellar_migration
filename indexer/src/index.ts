@@ -7,13 +7,14 @@ import { describeConfig } from "./configFromEnv.js";
 import { prisma } from "./db.js";
 import { registerRoutes } from "./routes.js";
 import { readHealthRows, registerHealth } from "./health.js";
-import { ingestOnce } from "./ingest.js";
+import { ingestOnce, type IngestContext } from "./ingest.js";
+import { positionAlerts, reconcilePositions } from "./positionReconcile.js";
 import { takeSnapshot } from "./snapshot.js";
 import { recordReflectorPrices } from "./prices.js";
 import { runKeeper } from "./keeper.js";
 import { alignPool } from "./poolAlign.js";
 import { notifyAlerts, sendAlertLine } from "./alerts.js";
-import { readContract, server } from "./stellar.js";
+import { eventSource, readContract, server, shareReads } from "./stellar.js";
 import { NetworkPreflight, formatPreflightTable, preflightFailure } from "./networkPreflight.js";
 import {
   CycleLease,
@@ -79,6 +80,32 @@ async function main() {
     };
   };
 
+  const ingest: IngestContext = {
+    db: prisma,
+    source: eventSource(config.vaultId),
+    vaultId: config.vaultId,
+    startLedger: config.startLedger,
+    mainnet: config.network === "mainnet",
+    referrerShareBps: config.referral.referrerShareBps,
+  };
+  const { everyCycles, addressesPerRun } = config.reconcile;
+  const reconcileSteps: CycleStep[] = [];
+  if (everyCycles !== undefined && addressesPerRun !== undefined) {
+    // The first cycle runs the reconcile. A run that did not count is done again in the next cycle.
+    let cyclesToWait = 0;
+    reconcileSteps.push({
+      name: "reconcile",
+      required: true,
+      run: async () => {
+        if (cyclesToWait > 0) cyclesToWait--;
+        else if ((await reconcilePositions(ingest, shareReads, { maxAddresses: addressesPerRun }, app.log)).counted) {
+          cyclesToWait = everyCycles - 1;
+        }
+        return positionAlerts(prisma, config.vaultId, true);
+      },
+    });
+  }
+
   // Protection first: the state and the keeper run before the history steps.
   const steps: CycleStep[] = [
     {
@@ -100,17 +127,19 @@ async function main() {
       name: "keeper",
       required: true,
       run: async () => {
-        if (preflight.passed) await runKeeper(app.log);
-        else if (config.keeper.enabled) app.log.warn("[preflight] the keeper is off until the preflight passes");
+        if (preflight.passed) return runKeeper(app.log);
+        if (config.keeper.enabled) app.log.warn("[preflight] the keeper is off until the preflight passes");
       },
     },
     {
       name: "ingest",
       required: true,
       run: async () => {
-        await ingestOnce(app.log);
+        await ingestOnce(ingest, app.log);
+        return positionAlerts(prisma, config.vaultId, reconcileSteps.length > 0);
       },
     },
+    ...reconcileSteps,
     { name: "prices", required: false, run: () => recordReflectorPrices("XLM", app.log) },
   ];
   const context = { store: stepStore(prisma), log: app.log, failures: new Map<string, number>() };

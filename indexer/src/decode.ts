@@ -9,6 +9,28 @@ export function toNative(v: unknown): unknown {
   return scValToNative(v as xdr.ScVal);
 }
 
+/// BigInt to string, at any depth, so a decoded value can go in a `Json` column
+/// (i128 and u64 arrive as BigInt).
+export function jsonSafe(v: unknown): unknown {
+  if (typeof v === "bigint") return v.toString();
+  if (Array.isArray(v)) return v.map(jsonSafe);
+  if (v && typeof v === "object") {
+    return Object.fromEntries(
+      Object.entries(v as Record<string, unknown>).map(([k, val]) => [k, jsonSafe(val)])
+    );
+  }
+  return v;
+}
+
+/// The ledger of an event id or of a `getEvents` cursor: the part before the
+/// dash is a TOID, and its high 32 bits are the ledger. Null for another form.
+export function ledgerOfCursor(cursor: string): number | null {
+  const match = /^(\d{1,20})-\d+$/.exec(cursor);
+  if (!match) return null;
+  const ledger = Number(BigInt(match[1]) >> 32n);
+  return ledger > 0 && ledger <= 0xffffffff ? ledger : null;
+}
+
 export interface DecodedEvent {
   id: string;
   ledger: number;

@@ -18,6 +18,8 @@ model StellarEvent {
   topic      Json
   data       Json
   createdAt  DateTime @default(now()) @map("created_at")
+  /// Hash of the transaction that emitted the event. Null for the rows from before this column.
+  txHash     String?  @map("tx_hash")
 
   @@index([contractId, ledger])
   @@index([contractId, type, ledger])
@@ -50,6 +52,8 @@ model UserPosition {
   address   String
   shares    Decimal  @db.Decimal(40, 0)
   updatedAt DateTime @updatedAt @map("updated_at")
+  /// When the reconcile last compared this position with the onchain balance.
+  checkedAt DateTime? @map("checked_at")
 
   @@id([vault, address])
   @@map("user_position")
@@ -59,6 +63,40 @@ model UserPosition {
 model IngestState {
   contractId String @id @map("contract_id")
   lastLedger Int    @map("last_ledger")
+}
+
+/// Ledgers that the ingest did not read, because the RPC server no longer had
+/// them. The row is open until `resolved_at` has a value. Its events stay missing.
+model IngestGap {
+  id         Int       @id @default(autoincrement())
+  contractId String    @map("contract_id")
+  fromLedger Int       @map("from_ledger")
+  toLedger   Int       @map("to_ledger")
+  detectedAt DateTime  @default(now()) @map("detected_at")
+  resolvedAt DateTime? @map("resolved_at")
+  resolution String?
+
+  @@index([contractId, resolvedAt])
+  @@map("ingest_gap")
+}
+
+/// A difference between the stored positions and the chain, found by the
+/// reconcile. With an address: the position was `before`, and it is now `after`,
+/// the onchain balance. With no address: the sum of the positions (`before`)
+/// against `total_supply` (`after`). Open until `resolved_at` has a value.
+model PositionCorrection {
+  id         Int       @id @default(autoincrement())
+  vault      String
+  address    String?
+  before     Decimal   @db.Decimal(40, 0)
+  after      Decimal   @db.Decimal(40, 0)
+  ledger     Int
+  detectedAt DateTime  @default(now()) @map("detected_at")
+  resolvedAt DateTime? @map("resolved_at")
+  resolution String?
+
+  @@index([vault, resolvedAt])
+  @@map("position_correction")
 }
 
 /// USD price history per ticker, deduped to one row per hour (`bucket` =
@@ -184,7 +222,8 @@ model Referral {
 }
 
 /// The referrer's share of one performance fee event, in vault shares.
-/// Pending until the treasury pays it and writes the payout hash.
+/// Pending until the treasury pays it and writes the payout hash. `review`:
+/// the positions were not proven when the fee event arrived, so a person checks the amount.
 model ReferralReward {
   id         Int      @id @default(autoincrement())
   vault      String
@@ -192,7 +231,7 @@ model ReferralReward {
   referrer   String
   referee    String
   shares     Decimal  @db.Decimal(40, 0)
-  status     String   @default("pending") // pending | paid
+  status     String   @default("pending") // pending | paid | review
   payoutTx   String?  @map("payout_tx")
   ts         DateTime
 

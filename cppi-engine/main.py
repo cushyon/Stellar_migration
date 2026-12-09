@@ -1,3 +1,4 @@
+import hmac
 import os
 import sys
 import traceback
@@ -16,11 +17,35 @@ from pydantic import BaseModel
 
 from strategy import cppi_strategy
 
+MIN_TOKEN_LENGTH = 32
+DOCS_PATHS = ["/docs", "/redoc", "/openapi.json"]
+
+
+def auth_settings(env):
+    # Returns the token ("" when there is none) and True on mainnet.
+    network = (env.get("STELLAR_NETWORK") or "").strip().lower()
+    if network not in ("", "testnet", "mainnet"):
+        raise RuntimeError('STELLAR_NETWORK must be "testnet" or "mainnet"')
+    token = (env.get("ENGINE_AUTH_TOKEN") or "").strip()
+    if token and len(token) < MIN_TOKEN_LENGTH:
+        raise RuntimeError(f"ENGINE_AUTH_TOKEN must have {MIN_TOKEN_LENGTH} characters or more")
+    if network == "mainnet" and not token:
+        raise RuntimeError("Missing required env var: ENGINE_AUTH_TOKEN (the mainnet engine does not start without it)")
+    return token, network == "mainnet"
+
+
+AUTH_TOKEN, MAINNET = auth_settings(os.environ)
+# The mainnet engine serves no docs pages. Every other path needs the token when there is one.
+OPEN_PATHS = {"/", "/health"} if MAINNET else {"/", "/health", *DOCS_PATHS}
+
 print("=== Application Starting ===")
 print(f"Start time: {datetime.now()}")
 print(f"Environment: {os.getenv('ENVIRONMENT', 'Not set')}")
 print(f"Python version: {sys.version}")
 print(f"PORT: {os.getenv('PORT', '8000')}")
+print(f"Network rules: {'mainnet' if MAINNET else 'testnet'}")
+if not AUTH_TOKEN:
+    print("WARNING: ENGINE_AUTH_TOKEN has no value. POST /strategy/stellar accepts each caller.")
 
 
 @asynccontextmanager
@@ -40,6 +65,9 @@ app = FastAPI(
     description="CPPI strategy with ratchet steps for the Cushion Stellar vault (risky XLM, safe USDC)",
     version="0.1.0",
     lifespan=lifespan,
+    docs_url=None if MAINNET else "/docs",
+    redoc_url=None if MAINNET else "/redoc",
+    openapi_url=None if MAINNET else "/openapi.json",
 )
 
 # The orchestrator calls this service server to server, so CORS is closed unless ALLOWED_ORIGINS is set.
@@ -53,6 +81,13 @@ if allowed_origins:
     )
 
 
+def authorized(request):
+    if not AUTH_TOKEN or request.url.path in OPEN_PATHS:
+        return True
+    scheme, _, given = request.headers.get("authorization", "").partition(" ")
+    return scheme.lower() == "bearer" and hmac.compare_digest(given.strip().encode(), AUTH_TOKEN.encode())
+
+
 # Request log without headers (headers can carry credentials)
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
@@ -61,7 +96,11 @@ async def log_requests(request: Request, call_next):
     print(f"Request: {request.method} {request.url.path}")
 
     try:
-        response = await call_next(request)
+        # The token check comes before the body is read.
+        if authorized(request):
+            response = await call_next(request)
+        else:
+            response = error_response(401, "Unauthorized")
         print(f"Response status: {response.status_code}")
         print("=== Request Completed ===\n")
         return response

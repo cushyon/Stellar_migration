@@ -3,13 +3,18 @@ import { xdr, nativeToScVal } from "@stellar/stellar-sdk";
 import { prisma } from "./db.js";
 import { config } from "./config.js";
 import { readContract, addressArg, invokeContract, ContractCallError } from "./stellar.js";
-import { askEngine } from "./engine.js";
+import { askEngine, EngineError, type StrategyAnswer } from "./engine.js";
+import { EngineAnswerError, engineAlerts, validateEngineAnswer, type EngineOutcome } from "./engineAnswer.js";
 import { takeRiskSnapshot, type VaultConfig } from "./risk.js";
 import type { Alert } from "./alerts.js";
+import { errorSummary, type StepResult } from "./cycle.js";
 
 const PRICE_SCALE = 1e14; // the vault returns prices with 14 decimals
 
 type Log = { info: (m: string) => void; warn: (m: string) => void; error: (m: string) => void };
+
+// Engine errors in a row, in this process.
+let engineErrors = 0;
 
 /// One keeper cycle: read the vault, ask the engine for the target allocation,
 /// and send one trade when the drift is large enough. Every decision is stored,
@@ -21,7 +26,9 @@ type Log = { info: (m: string) => void; warn: (m: string) => void; error: (m: st
 /// whose base asset is the safe asset works too, with KEEPER_RISKY_ASSET_ID.
 ///
 /// The vault checks the trade again onchain. The keeper can only propose.
-export async function runKeeper(log?: Log): Promise<void> {
+///
+/// The result holds the engine alerts, for the caller that owns the alert state.
+export async function runKeeper(log?: Log): Promise<StepResult | void> {
   if (!config.keeper.enabled) return;
   const vault = config.keeper.vaultId;
   const router = config.keeper.routerId;
@@ -114,15 +121,49 @@ export async function runKeeper(log?: Log): Promise<void> {
   const initial = Number(risk.epoch.initial) / PRICE_SCALE;
   const hwm = Number(risk.epoch.hwm) / PRICE_SCALE;
 
-  const answer = await askEngine({
-    price_risky: priceRiskyInSafe,
-    price_safe: 1,
-    nav: risk.valueSafe,
-    max_nav: Math.max(hwm, risk.valueSafe),
-    risky_amount: Number(riskyBalance) / supply,
-    safe_amount: Number(safeBalance) / supply,
-    initial_capital: initial,
-  });
+  // The cycle stores its alerts under the indexed vault.
+  const engineReport = (outcome: EngineOutcome) =>
+    engineAlerts(
+      outcome,
+      config.cycle.alertFailedCycles,
+      vault === config.vaultId ? "" : ` Keeper vault ${vault.slice(0, 6)}...`
+    );
+
+  const maxNav = Math.max(hwm, risk.valueSafe);
+  let answer: StrategyAnswer;
+  try {
+    const raw = await askEngine(
+      { url: config.keeper.engineUrl, token: config.keeper.engineToken, timeoutMs: config.keeper.engineTimeoutMs },
+      {
+        price_risky: priceRiskyInSafe,
+        price_safe: 1,
+        nav: risk.valueSafe,
+        max_nav: maxNav,
+        risky_amount: Number(riskyBalance) / supply,
+        safe_amount: Number(safeBalance) / supply,
+        initial_capital: initial,
+      }
+    );
+    engineErrors = 0;
+    answer = validateEngineAnswer(raw, {
+      initialCapital: initial,
+      maxNav,
+      floorBps: Number(cfg.floor_bps),
+      lockinBps: Number(cfg.lockin_bps),
+      sumTolerancePct: config.keeper.engineSumTolerancePct,
+    });
+  } catch (e) {
+    if (e instanceof EngineAnswerError) {
+      await hold(vault, `engine answer refused: ${e.message}`, log);
+      return engineReport({ kind: "refused", message: e.message });
+    }
+    if (!(e instanceof EngineError)) throw e;
+    engineErrors += 1;
+    log?.error(`[keeper] engine error, ${engineErrors} in a row: ${errorSummary(e)}`);
+    await hold(vault, `engine unavailable: ${e.reason}`, log);
+    return engineReport({ kind: "error", reason: e.reason, inARow: engineErrors });
+  }
+  const engineOk = engineReport({ kind: "ok" });
 
   await prisma.strategyState.upsert({
     where: { vault },
@@ -145,10 +186,12 @@ export async function runKeeper(log?: Log): Promise<void> {
   };
 
   if (risk.stopped && delta > 0) {
-    return hold(vault, "the floor is reached: the strategy has stopped and may only sell", log, common);
+    await hold(vault, "the floor is reached: the strategy has stopped and may only sell", log, common);
+    return engineOk;
   }
   if (driftPct * 10_000 < config.keeper.driftBps) {
-    return hold(vault, `drift ${(driftPct * 100).toFixed(2)}% below the threshold`, log, common);
+    await hold(vault, `drift ${(driftPct * 100).toFixed(2)}% below the threshold`, log, common);
+    return engineOk;
   }
 
   // Direction: buy the risky leg with the safe asset, or sell it back.
@@ -164,7 +207,10 @@ export async function runKeeper(log?: Log): Promise<void> {
   let amountIn = BigInt(Math.floor(Math.abs(delta) / priceInInSafe));
   const maxTrade = BigInt(cfg.max_trade_size);
   if (amountIn > maxTrade) amountIn = maxTrade;
-  if (amountIn <= 0n) return hold(vault, "amount rounds to zero", log, common);
+  if (amountIn <= 0n) {
+    await hold(vault, "amount rounds to zero", log, common);
+    return engineOk;
+  }
 
   const expectedOut = (Number(amountIn) * priceInBaseIn) / priceInBaseOut;
   const minOut = BigInt(Math.floor((expectedOut * (10_000 - config.keeper.slippageBps)) / 10_000));
@@ -207,6 +253,7 @@ export async function runKeeper(log?: Log): Promise<void> {
       detail: message.slice(0, 300),
     });
   }
+  return engineOk;
 }
 
 /// No trade this cycle. It is logged and stored, so a quiet keeper can be told

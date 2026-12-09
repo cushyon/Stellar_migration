@@ -1,9 +1,21 @@
 import { ingestOnce } from "../ingest.js";
 import { takeSnapshot } from "../snapshot.js";
 import { prisma } from "../db.js";
+import { config } from "../config.js";
+import { eventSource } from "../stellar.js";
 
-const n = await ingestOnce({ info: console.log, error: console.error });
-console.log("inserted this run:", n);
+const result = await ingestOnce(
+  {
+    db: prisma,
+    source: eventSource(config.vaultId),
+    vaultId: config.vaultId,
+    startLedger: config.startLedger,
+    mainnet: config.network === "mainnet",
+    referrerShareBps: config.referral.referrerShareBps,
+  },
+  { info: console.log, error: console.error }
+);
+console.log("inserted this run:", result.inserted, "scanned to ledger:", result.scannedTo, "caught up:", result.caughtUp);
 await takeSnapshot({ info: console.log, warn: console.warn });
 
 const total = await prisma.stellarEvent.count();

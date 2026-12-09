@@ -1,9 +1,11 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
 from main import app
 
-client = TestClient(app)
+client = TestClient(app, headers={"Authorization": f"Bearer {os.environ['ENGINE_AUTH_TOKEN']}"})
 
 VALID_REQUEST = {
     "price_risky": 0.5,

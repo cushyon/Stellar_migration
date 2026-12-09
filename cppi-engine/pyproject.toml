@@ -34,6 +34,8 @@ pythonpath = ["."]
 # Test values only (the earlier parameter set). Production values: PARAM, set per deployment.
 env = [
     "ENVIRONMENT=test",
+    "STELLAR_NETWORK=testnet",
+    "ENGINE_AUTH_TOKEN=test-only-token-0123456789abcdefgh",
     "CPPI_FLOOR=0.6",
     "CPPI_MULTIPLIER=8",
     "CPPI_PROFIT_LOCKIN=0.19",
