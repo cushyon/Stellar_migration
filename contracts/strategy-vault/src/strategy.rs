@@ -19,9 +19,9 @@ pub trait Router {
 ///
 /// Order (cheap/authorization checks first, then the trade, then post-trade
 /// invariants): auth → nonce → deadline → token allowlist → router allowlist →
-/// trade-size cap → cooldown → swap → operator slippage floor → oracle
-/// slippage cap → value floor (epoch started, stop rule, floor kept, ratchet)
-/// → commit (nonce++, cooldown, event).
+/// trade-size cap → cooldown → recorded stop → swap → operator slippage floor
+/// → oracle slippage cap → value floor (epoch started, stop rule, floor kept,
+/// ratchet or latch) → commit (nonce++, cooldown, event).
 #[allow(clippy::too_many_arguments)]
 pub fn execute(
     e: &Env,
@@ -65,8 +65,8 @@ pub fn execute(
         return Err(VaultError::RouterNotAllowed);
     }
 
-    // 6. Trade-size cap.
-    if amount_in > config.max_trade_size {
+    // 6. Trade-size cap. An amount of zero or less is no trade.
+    if amount_in <= 0 || amount_in > config.max_trade_size {
         return Err(VaultError::TradeSizeExceeded);
     }
 
@@ -78,11 +78,15 @@ pub fn execute(
         return Err(VaultError::CooldownNotElapsed);
     }
 
-    let contract = e.current_contract_address();
     // A trade into the safe asset removes risk. It passes a price that has no
     // reference or is outside its limit, so the vault can still sell in a fast
-    // fall. A trade that adds risk needs a checked price.
+    // fall. A trade that adds risk needs a checked price, and no recorded stop.
     let adds_risk = token_out != config.safe_asset;
+    if adds_risk && floor::is_latched(e) {
+        return Err(VaultError::StrategyStopped);
+    }
+
+    let contract = e.current_contract_address();
     let policy = if adds_risk { Use::Strict } else { Use::DeRisk };
     let mut prices = Prices::new(e, policy);
     // NAV is oracle-valued; reverts here if the oracle is stale, so a bad price
@@ -125,8 +129,9 @@ pub fn execute(
     // 11. Value floor. The share value, measured in the safe asset, must stay
     //     at or above the epoch floor after a trade that adds risk, and no trade
     //     may add risk once the strategy has stopped (value at or under the
-    //     floor). A trade into the safe asset is always allowed. The floor
-    //     ratchets up on a new high and never comes down.
+    //     floor). A trade into the safe asset is always allowed, and on checked
+    //     prices it records the stop when it sees the value at or under the
+    //     floor. The floor ratchets up on a new high and never comes down.
     let nav_after = vault::total_assets(e, &mut prices)?;
     let value_after = floor::share_value_from_nav(e, &mut prices, nav_after)?;
     floor::check_trade(

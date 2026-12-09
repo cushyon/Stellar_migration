@@ -26,8 +26,10 @@ pub enum DataKey {
     EpochHwm,
     EpochFloor,
     EpochActive,
+    EpochStoppedAt,
     PendingAdmin,
     CodeLocked,
+    DepositCap,
 
     // Persistent storage (per-address TTL)
     Balance(Address),
@@ -72,8 +74,8 @@ pub struct StrategyConfig {
     /// that clears one more step raises the floor by that step. 0 disables it.
     /// PARAM: risk parameter, set per deployment.
     pub lockin_bps: u32,
-    /// Seconds between a stop and the next `start_epoch`. It cannot change
-    /// after construction. It has no effect yet.
+    /// Seconds between a recorded stop and the next `start_epoch`. It cannot
+    /// change after construction.
     /// PARAM: risk parameter, set per deployment.
     pub restart_delay: u64,
 
@@ -109,8 +111,8 @@ pub struct StrategyConfig {
     pub mgmt_fee_bps: u32,
     /// Performance fee, bps of the profit. PARAM: risk parameter, set per deployment.
     pub perf_fee_bps: u32,
-    /// Entry fee, bps of each deposit, kept by the vault. It has no effect yet.
-    /// PARAM: risk parameter, set per deployment.
+    /// Entry fee, bps of each deposit, rounded up. It stays in the vault, so
+    /// the holders get it. PARAM: risk parameter, set per deployment.
     pub entry_fee_bps: u32,
 }
 
@@ -122,28 +124,36 @@ pub struct AllowanceData {
 }
 
 // ---------------------------------------------------------------------------
-// TTL constants (in ledgers, ~5 s each on mainnet)
+// TTL, in ledgers (about 5 s each on mainnet). An entry extends only when its
+// TTL is at or under the threshold, and then to the target. The host cuts the
+// target at the network maximum.
 // ---------------------------------------------------------------------------
 
-const INSTANCE_BUMP: u32 = 7 * 24 * 60 * 12;       // ~7 days
-const INSTANCE_LIFETIME: u32 = INSTANCE_BUMP - 1;
-const PERSISTENT_BUMP: u32 = 30 * 24 * 60 * 12;     // ~30 days
-const PERSISTENT_LIFETIME: u32 = PERSISTENT_BUMP - 1;
+// PARAM: risk parameter, set per deployment
+pub const INSTANCE_TTL_THRESHOLD: u32 = 518_400;
+// PARAM: risk parameter, set per deployment
+pub const INSTANCE_TTL_TARGET: u32 = 3_110_400;
+// PARAM: risk parameter, set per deployment
+pub const USER_TTL_THRESHOLD: u32 = 518_400;
+// PARAM: risk parameter, set per deployment
+pub const USER_TTL_TARGET: u32 = 3_110_400;
+const _: () = assert!(INSTANCE_TTL_THRESHOLD < INSTANCE_TTL_TARGET);
+const _: () = assert!(USER_TTL_THRESHOLD < USER_TTL_TARGET);
 
-// ---------------------------------------------------------------------------
-// TTL helpers
-// ---------------------------------------------------------------------------
-
+/// Extend the instance and the code of the vault. Only a call that the
+/// operator, the admin or the guardian signs calls it, so a user never pays
+/// the rent of the code.
 pub fn bump_instance(e: &Env) {
     e.storage()
         .instance()
-        .extend_ttl(INSTANCE_LIFETIME, INSTANCE_BUMP);
+        .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_TARGET);
 }
 
+/// Extend a balance or an allowance entry, in a call that reads or writes it.
 pub fn bump_persistent(e: &Env, key: &DataKey) {
     e.storage()
         .persistent()
-        .extend_ttl(key, PERSISTENT_LIFETIME, PERSISTENT_BUMP);
+        .extend_ttl(key, USER_TTL_THRESHOLD, USER_TTL_TARGET);
 }
 
 // ---------------------------------------------------------------------------
@@ -177,6 +187,18 @@ pub fn code_locked(e: &Env) -> bool {
 
 pub fn lock_code(e: &Env) {
     e.storage().instance().set(&DataKey::CodeLocked, &true);
+}
+
+/// The highest total assets, in base units, that a deposit may leave.
+pub fn get_deposit_cap(e: &Env) -> i128 {
+    e.storage()
+        .instance()
+        .get(&DataKey::DepositCap)
+        .unwrap_or(0)
+}
+
+pub fn set_deposit_cap(e: &Env, cap: i128) {
+    e.storage().instance().set(&DataKey::DepositCap, &cap);
 }
 
 pub fn get_asset(e: &Env) -> Address {
@@ -294,11 +316,22 @@ pub fn get_epoch_active(e: &Env) -> bool {
     e.storage().instance().get(&DataKey::EpochActive).unwrap_or(false)
 }
 
-pub fn set_epoch(e: &Env, initial: i128, hwm: i128, floor: i128, active: bool) {
+/// Ledger time of the recorded stop, or 0 when the epoch is not stopped.
+pub fn get_epoch_stopped_at(e: &Env) -> u64 {
+    e.storage()
+        .instance()
+        .get(&DataKey::EpochStoppedAt)
+        .unwrap_or(0)
+}
+
+pub fn set_epoch(e: &Env, initial: i128, hwm: i128, floor: i128, active: bool, stopped_at: u64) {
     e.storage().instance().set(&DataKey::EpochInitial, &initial);
     e.storage().instance().set(&DataKey::EpochHwm, &hwm);
     e.storage().instance().set(&DataKey::EpochFloor, &floor);
     e.storage().instance().set(&DataKey::EpochActive, &active);
+    e.storage()
+        .instance()
+        .set(&DataKey::EpochStoppedAt, &stopped_at);
 }
 
 pub fn get_name(e: &Env) -> String {

@@ -7,6 +7,9 @@
 //!   fee was last taken. New gains above the HWM are charged; the HWM then
 //!   ratchets up, so the same gain is never charged twice.
 //!
+//! A mint of shares for a deposit raises the HWM to the new share price, so a
+//! deposit and its entry fee are never charged as performance.
+//!
 //! Both are paid by **minting shares to the fee recipient** (dilution of
 //! existing holders), valued at the current share price. `collect` is
 //! permissionless - anyone may trigger it; the fees only ever accrue to the
@@ -38,6 +41,37 @@ pub fn baseline_share_price(decimals_offset: u32) -> Result<i128, VaultError> {
         .checked_pow(decimals_offset)
         .ok_or(VaultError::MathOverflow)?;
     Ok(PRICE_SCALE / pow)
+}
+
+/// Entry fee of a deposit of `assets`: `entry_fee_bps` of it, rounded up.
+pub fn entry_fee(e: &Env, assets: i128) -> Result<i128, VaultError> {
+    let bps = storage::get_config(e).entry_fee_bps as i128;
+    if bps == 0 || assets <= 0 {
+        return Ok(0);
+    }
+    let scaled = assets.checked_mul(bps).ok_or(VaultError::MathOverflow)?;
+    vault::div_round_up(scaled, 10_000)
+}
+
+/// The assets that a deposit needs so that `net` stays after the entry fee,
+/// rounded up.
+pub fn gross_for_net(e: &Env, net: i128) -> Result<i128, VaultError> {
+    let bps = storage::get_config(e).entry_fee_bps as i128;
+    if bps == 0 || net <= 0 {
+        return Ok(net);
+    }
+    let scaled = net.checked_mul(10_000).ok_or(VaultError::MathOverflow)?;
+    vault::div_round_up(scaled, 10_000 - bps)
+}
+
+/// Raise the high-water mark to the share price at `nav` and the current
+/// supply. A deposit calls it after it mints its shares.
+pub fn align_high_water_mark(e: &Env, nav: i128) -> Result<(), VaultError> {
+    let price = share_price(nav, storage::get_total_shares(e))?;
+    if price > storage::get_high_water_mark(e) {
+        storage::set_high_water_mark(e, price);
+    }
+    Ok(())
 }
 
 /// Accrue management + performance fees and mint the corresponding shares to the

@@ -50,16 +50,23 @@ pub enum VaultError {
     /// Realized output below the oracle-implied minimum (hard protocol cap,
     /// independent of the operator-supplied `min_amount_out`).
     SlippageCapExceeded = 43,
-    /// The share value is at or under the floor: the strategy has stopped, and
-    /// no trade may add risk. Trades into the safe asset stay allowed. Deposits
-    /// are closed.
+    /// The stop is recorded, or the share value is at or under the floor. No
+    /// trade may add risk and deposits are closed. Trades into the safe asset
+    /// stay allowed.
     StrategyStopped = 44,
     /// No epoch has been started, so there is no floor to check against.
     EpochNotStarted = 45,
-    /// An epoch is live and above its floor; it cannot be restarted.
+    /// An epoch is active. It cannot restart before its stop is recorded, and
+    /// its safe asset cannot change.
     EpochActive = 46,
-    /// `redeem_in_kind` opens only after the stop rule. Before it, use `redeem`.
+    /// The share value is over the floor, so `record_stop` records no stop.
     StrategyNotStopped = 47,
+    /// `start_epoch` after a stop waits until `restart_delay` has passed.
+    RestartTooEarly = 48,
+    /// The deposit puts the total assets over the deposit cap.
+    DepositCapExceeded = 49,
+    /// `start_epoch` needs shares: an epoch measures the value of a share.
+    NoShares = 50,
     /// The oracle has too few recent records to check a price against.
     NoPriceHistory = 51,
 }

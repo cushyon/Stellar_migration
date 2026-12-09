@@ -529,6 +529,18 @@
                       "key": {
                         "vec": [
                           {
+                            "symbol": "DepositCap"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "i128": "170141183460469231731687303715884105727"
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
                             "symbol": "FeeRecipient"
                           }
                         ]
@@ -628,7 +640,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 120960
+        "live_until": 3110400
       },
       {
         "entry": {
@@ -745,7 +757,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 120960
+        "live_until": 3110400
       }
     ]
   },

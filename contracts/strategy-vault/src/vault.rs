@@ -2,7 +2,7 @@ use soroban_sdk::{token, Address, Env, Vec};
 
 use crate::errors::VaultError;
 use crate::oracle::{Prices, PRICE_SCALE};
-use crate::storage;
+use crate::{floor, storage};
 
 /// Virtual offset for the SHARE-SUPPLY term: `10^decimals_offset` (from
 /// config). The ASSET term uses a constant `+1`. Together (per OZ ERC-4626)
@@ -27,7 +27,7 @@ fn adjusted(e: &Env, total_assets: i128, total_supply: i128) -> Result<(i128, i1
 }
 
 /// `(numerator + denominator - 1) / denominator`: the division rounds up.
-fn div_round_up(numerator: i128, denominator: i128) -> Result<i128, VaultError> {
+pub fn div_round_up(numerator: i128, denominator: i128) -> Result<i128, VaultError> {
     let rounded = numerator
         .checked_add(denominator - 1)
         .ok_or(VaultError::MathOverflow)?;
@@ -161,8 +161,11 @@ pub fn burn_shares(e: &Env, from: &Address, amount: i128) -> Result<(), VaultErr
         return Err(VaultError::InsufficientShares);
     }
     storage::set_balance(e, from, balance - amount);
-    let total = storage::get_total_shares(e);
-    storage::set_total_shares(e, total - amount);
+    let total = storage::get_total_shares(e) - amount;
+    storage::set_total_shares(e, total);
+    if total == 0 {
+        floor::end(e);
+    }
     Ok(())
 }
 
@@ -205,6 +208,75 @@ pub fn pay_in_kind(
         token::Client::new(e, &token_addr).transfer(&contract, receiver, &amount);
     }
     Ok(payout)
+}
+
+/// Burn `shares` worth `value` base units, and pay `receiver` in the base asset
+/// first. The part of `value` over the base balance comes as one fraction of
+/// each other allowed token. A fresh deposit adds its own base, so a deposit
+/// and this exit in one transaction return only base: no swap at the oracle
+/// price.
+///
+/// The fraction divides by the value of the other tokens rounded up, and each
+/// amount rounds down. So the payout is never worth more than `value` at the
+/// prices of the call, and the remaining holders keep the dust.
+pub fn pay_base_first(
+    e: &Env,
+    prices: &mut Prices,
+    owner: &Address,
+    shares: i128,
+    receiver: &Address,
+    value: i128,
+) -> Result<Vec<(Address, i128)>, VaultError> {
+    let contract = e.current_contract_address();
+    let base = storage::get_asset(e);
+    let base_out = value.min(base_balance(e));
+    let rest = value - base_out;
+
+    let mut payout: Vec<(Address, i128)> = Vec::new(e);
+    if base_out > 0 {
+        payout.push_back((base.clone(), base_out));
+    }
+    if rest > 0 {
+        let mut held: Vec<(Address, i128)> = Vec::new(e);
+        let mut others: i128 = 0;
+        for token_addr in storage::get_config(e).allowed_tokens.iter() {
+            if token_addr == base {
+                continue;
+            }
+            let balance = token::Client::new(e, &token_addr).balance(&contract);
+            if balance > 0 {
+                let scaled = balance
+                    .checked_mul(prices.price(e, &token_addr)?)
+                    .ok_or(VaultError::MathOverflow)?;
+                others = others
+                    .checked_add(div_round_up(scaled, PRICE_SCALE)?)
+                    .ok_or(VaultError::MathOverflow)?;
+                held.push_back((token_addr, balance));
+            }
+        }
+        for (token_addr, balance) in held.iter() {
+            let amount = balance.checked_mul(rest).ok_or(VaultError::MathOverflow)? / others;
+            if amount > 0 {
+                payout.push_back((token_addr, amount));
+            }
+        }
+    }
+    // Refuse a burn that pays nothing.
+    if payout.is_empty() {
+        return Err(VaultError::InvalidRedeemAmount);
+    }
+
+    burn_shares(e, owner, shares)?;
+    for (token_addr, amount) in payout.iter() {
+        token::Client::new(e, &token_addr).transfer(&contract, receiver, &amount);
+    }
+    Ok(payout)
+}
+
+/// Base asset balance of the vault.
+pub fn base_balance(e: &Env) -> i128 {
+    let contract = e.current_contract_address();
+    token::Client::new(e, &storage::get_asset(e)).balance(&contract)
 }
 
 pub fn transfer_asset_in(e: &Env, from: &Address, amount: i128) {

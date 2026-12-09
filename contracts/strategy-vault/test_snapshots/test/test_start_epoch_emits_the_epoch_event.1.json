@@ -178,6 +178,7 @@
       ]
     ],
     [],
+    [],
     [
       [
         "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
@@ -562,7 +563,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 518400
+        "live_until": 3110400
       },
       {
         "entry": {
@@ -796,6 +797,18 @@
                       "key": {
                         "vec": [
                           {
+                            "symbol": "DepositCap"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "i128": "170141183460469231731687303715884105727"
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
                             "symbol": "EpochActive"
                           }
                         ]
@@ -838,6 +851,18 @@
                       },
                       "val": {
                         "i128": "20000000000"
+                      }
+                    },
+                    {
+                      "key": {
+                        "vec": [
+                          {
+                            "symbol": "EpochStoppedAt"
+                          }
+                        ]
+                      },
+                      "val": {
+                        "u64": "0"
                       }
                     },
                     {
@@ -943,7 +968,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 120960
+        "live_until": 3110400
       },
       {
         "entry": {
@@ -1399,7 +1424,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 120960
+        "live_until": 3110400
       }
     ]
   },

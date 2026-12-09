@@ -6,15 +6,18 @@
 extern crate std;
 
 use crate::errors::VaultError;
-use crate::floor::EpochState;
+use crate::floor::{DeRiskState, EpochState};
 use crate::oracle::{Asset, PriceData};
-use crate::storage::StrategyConfig;
+use crate::storage::{
+    DataKey, StrategyConfig, INSTANCE_TTL_TARGET, INSTANCE_TTL_THRESHOLD, USER_TTL_TARGET,
+    USER_TTL_THRESHOLD,
+};
 use crate::{events, StrategyVaultContract, StrategyVaultContractArgs, StrategyVaultContractClient};
 use soroban_sdk::{
     contract, contractimpl, symbol_short,
     testutils::{
-        Address as _, AuthorizedFunction, AuthorizedInvocation, Events as _, Ledger as _, MockAuth,
-        MockAuthInvoke,
+        storage::Persistent as _, Address as _, AuthorizedFunction, AuthorizedInvocation,
+        Deployer as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
     },
     token, vec,
     xdr::{ContractEvent, ContractEventBody, ContractEventType, Limits, ScVal, ScVec, WriteXdr},
@@ -187,7 +190,8 @@ impl MockRouter {
 
 /// Full fixture for strategy execution: base + risky SAC tokens, a mock oracle,
 /// a pre-funded mock router, and an initialised vault (allowlisting both
-/// tokens). Ledger time is 100_000 so the first trade clears the cooldown.
+/// tokens). Ledger time is 100_000 so the first trade clears the cooldown. With
+/// a live epoch, the user holds the shares of 1000 base: an epoch needs shares.
 struct StratFix {
     base: Address,
     risky: Address,
@@ -199,6 +203,10 @@ struct StratFix {
 }
 
 fn setup_strategy_with(e: &Env, start_epoch: bool) -> StratFix {
+    setup_strategy_with_delay(e, start_epoch, 0)
+}
+
+fn setup_strategy_with_delay(e: &Env, start_epoch: bool, restart_delay: u64) -> StratFix {
     e.mock_all_auths();
     e.ledger().set_timestamp(100_000);
 
@@ -225,6 +233,7 @@ fn setup_strategy_with(e: &Env, start_epoch: bool) -> StratFix {
     // measured in it.
     let mut config = make_config(1_000_000_0000000, 60, allowed, oracle.clone(), syms, risky.clone());
     config.allowed_routers.push_back(router.clone());
+    config.restart_delay = restart_delay;
     let vault_addr = e.register(
         StrategyVaultContract,
         StrategyVaultContractArgs::__constructor(
@@ -236,6 +245,7 @@ fn setup_strategy_with(e: &Env, start_epoch: bool) -> StratFix {
             &String::from_str(e, "Vault Share"),
             &String::from_str(e, "vSHARE"),
             &config,
+            &TEST_DEPOSIT_CAP,
         ),
     );
     let vault = StrategyVaultContractClient::new(e, &vault_addr);
@@ -251,6 +261,7 @@ fn setup_strategy_with(e: &Env, start_epoch: bool) -> StratFix {
     MockReflectorClient::new(e, &oracle).set(&symbol_short!("RSK"), &(2 * PRICE_SCALE), &(2 * PRICE_SCALE), &100_000u64);
 
     if start_epoch {
+        vault.deposit(&user, &1_000_0000000i128, &user);
         vault.start_epoch();
     }
 
@@ -300,6 +311,7 @@ macro_rules! setup {
                 &String::from_str(&$e, "Vault Share"),
                 &String::from_str(&$e, "vSHARE"),
                 &config,
+                &TEST_DEPOSIT_CAP,
             ),
         );
         let $vault = StrategyVaultContractClient::new(&$e, &$vault_addr);
@@ -317,6 +329,7 @@ const TEST_STALENESS: u64 = 3_600; // 1h max price age
 const TEST_DECIMALS_OFFSET: u32 = 3; // virtual-share offset (hardened over 0)
 const TEST_MAX_SLIPPAGE_BPS: u32 = 100; // 1% hard onchain cap vs oracle price
 const PRICE_SCALE: i128 = 100_000_000_000_000; // 10^14, oracle price decimals
+const TEST_DEPOSIT_CAP: i128 = i128::MAX; // no cap unless a test sets one
 
 /// Build a `StrategyConfig` for tests. Fee bps default to 0 (Tranche-1 inert).
 /// Centralised so new config fields don't require touching every call site.
@@ -397,6 +410,7 @@ fn test_initialization() {
             &String::from_str(&e, "Vault Share"),
             &String::from_str(&e, "vSHARE"),
             &config,
+            &TEST_DEPOSIT_CAP,
         ),
     );
     let vault = StrategyVaultContractClient::new(&e, &vault_addr);
@@ -433,6 +447,7 @@ fn test_deployed_vault_cannot_be_initialized_again() {
             &name,
             &name,
             &config,
+            &TEST_DEPOSIT_CAP,
         ),
     );
     let vault = StrategyVaultContractClient::new(&e, &vault_addr);
@@ -447,6 +462,7 @@ fn test_deployed_vault_cannot_be_initialized_again() {
             name.clone(),
             name.clone(),
             config.clone(),
+            TEST_DEPOSIT_CAP,
         )
             .into_val(&e);
         let result = e.try_invoke_contract::<(), soroban_sdk::Error>(
@@ -761,6 +777,23 @@ fn test_strategy_trade_size_exceeded() {
     );
 }
 
+/// A trade of zero or less is refused before any token moves.
+#[test]
+fn test_strategy_refuses_a_trade_of_zero_or_less() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let base = token::Client::new(&e, &f.base);
+    let held = base.balance(&f.vault);
+    let refused = Err(VaultError::TradeSizeExceeded);
+    for amount in [0, -1, i128::MIN] {
+        assert_eq!(de_risk(&e, &f, amount, 0), refused);
+        assert_eq!(add_risk(&e, &f, amount, 0), refused);
+    }
+    assert_eq!(base.balance(&f.vault), held);
+    assert_eq!(vault.get_nonce(), 0);
+}
+
 // ===========================================================================
 // Inflation attack resistance
 // ===========================================================================
@@ -850,7 +883,6 @@ fn test_strategy_fair_swap_preserves_nav() {
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let router = MockRouterClient::new(&e, &f.router);
 
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     let supply = vault.total_supply();
     oracle.set(&symbol_short!("RSK"), &(2 * PRICE_SCALE), &(2 * PRICE_SCALE), &100_000u64); // 1 risky = 2 base
 
@@ -881,7 +913,6 @@ fn test_strategy_emits_event() {
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let router = MockRouterClient::new(&e, &f.router);
 
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     oracle.set(&symbol_short!("RSK"), &(2 * PRICE_SCALE), &(2 * PRICE_SCALE), &100_000u64);
     let amount_in = 100_0000000i128;
     let out = amount_in / 2;
@@ -916,7 +947,6 @@ fn test_strategy_slippage_rejected() {
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let router = MockRouterClient::new(&e, &f.router);
 
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     oracle.set(&symbol_short!("RSK"), &(2 * PRICE_SCALE), &(2 * PRICE_SCALE), &100_000u64);
     router.set_out(&40_0000000i128); // delivers 40 < min 50
     vault.execute_strategy(
@@ -934,7 +964,6 @@ fn test_strategy_unlisted_router_rejected() {
     let vault = StrategyVaultContractClient::new(&e, &f.vault);
     let oracle = MockReflectorClient::new(&e, &f.oracle);
 
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     oracle.set(&symbol_short!("RSK"), &(2 * PRICE_SCALE), &(2 * PRICE_SCALE), &100_000u64);
 
     // Registered and funded, but never allowlisted in the config.
@@ -959,7 +988,6 @@ fn test_strategy_oracle_slippage_cap_rejected() {
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let router = MockRouterClient::new(&e, &f.router);
 
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     oracle.set(&symbol_short!("RSK"), &(2 * PRICE_SCALE), &(2 * PRICE_SCALE), &100_000u64);
     router.set_out(&40_0000000i128);
     vault.execute_strategy(
@@ -977,7 +1005,6 @@ fn test_strategy_cooldown_rejected() {
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let router = MockRouterClient::new(&e, &f.router);
 
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     oracle.set(&symbol_short!("RSK"), &(2 * PRICE_SCALE), &(2 * PRICE_SCALE), &100_000u64);
     let out = 50_0000000i128;
     router.set_out(&out);
@@ -1000,7 +1027,6 @@ fn test_strategy_nonce_replay_rejected() {
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let router = MockRouterClient::new(&e, &f.router);
 
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     oracle.set(&symbol_short!("RSK"), &(2 * PRICE_SCALE), &(2 * PRICE_SCALE), &100_000u64);
     let out = 50_0000000i128;
     router.set_out(&out);
@@ -1022,7 +1048,6 @@ fn test_strategy_deadline_expired() {
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let router = MockRouterClient::new(&e, &f.router);
 
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     oracle.set(&symbol_short!("RSK"), &(2 * PRICE_SCALE), &(2 * PRICE_SCALE), &100_000u64);
     router.set_out(&50_0000000i128);
     // Deadline 50_000 is before the current ledger time (100_000).
@@ -1077,7 +1102,6 @@ fn test_strategy_de_risk_always_passes_the_floor() {
     let vault = StrategyVaultContractClient::new(&e, &f.vault);
     let router = MockRouterClient::new(&e, &f.router);
 
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     // Sell 900 of 1000 base for the safe token (fair: 450). The old allocation
     // floor would have refused this; the value floor welcomes it.
     router.set_out(&450_0000000i128);
@@ -1096,7 +1120,6 @@ fn test_strategy_floor_breached() {
     let oracle = MockReflectorClient::new(&e, &f.oracle);
 
     // Hold 798.8 base and 100.6 safe after a fair swap.
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     assert_eq!(de_risk(&e, &f, 201_2000000, 100_6000000), Ok(()));
 
     // The market falls: the safe token now costs 4.0 base. The value is
@@ -1124,7 +1147,6 @@ fn test_strategy_stopped_refuses_more_risk() {
     let router = MockRouterClient::new(&e, &f.router);
 
     // 800 base and 100 safe after a fair swap.
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     router.set_out(&100_0000000i128);
     vault.execute_strategy(
         &f.op, &f.router, &f.base, &f.risky, &200_0000000i128, &100_0000000i128, &0u64, &200_000u64, &Vec::new(&e),
@@ -1148,7 +1170,6 @@ fn test_strategy_stopped_still_allows_de_risk() {
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let router = MockRouterClient::new(&e, &f.router);
 
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     // Crash before any trade: the safe token costs 5.0 base, value 200 safe <= floor 300.
     oracle.set(&symbol_short!("RSK"), &(5 * PRICE_SCALE), &(5 * PRICE_SCALE), &100_000u64);
     assert!(vault.strategy_stopped());
@@ -1168,7 +1189,6 @@ fn test_floor_ratchets_up_and_never_down() {
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let router = MockRouterClient::new(&e, &f.router);
 
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     // The market rallies: the safe token costs 1.25 base, so one share (1 base) is worth 0.8 safe.
     // That is +60% over the start of 0.5: three lock-in steps of 19% (0.095 each).
     oracle.set(&symbol_short!("RSK"), &(PRICE_SCALE * 5 / 4), &(PRICE_SCALE * 5 / 4), &100_000u64);
@@ -1198,7 +1218,6 @@ fn test_start_epoch_refused_while_live() {
     let e = Env::default();
     let f = setup_strategy(&e);
     let vault = StrategyVaultContractClient::new(&e, &f.vault);
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     vault.start_epoch();
 }
 
@@ -1209,9 +1228,9 @@ fn test_start_epoch_allowed_after_a_stop() {
     let vault = StrategyVaultContractClient::new(&e, &f.vault);
     let oracle = MockReflectorClient::new(&e, &f.oracle);
 
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     oracle.set(&symbol_short!("RSK"), &(5 * PRICE_SCALE), &(5 * PRICE_SCALE), &100_000u64);
     assert!(vault.strategy_stopped());
+    vault.record_stop();
 
     // A new epoch starts from the current value, 0.0002, with a floor of 60% of it.
     let epoch = vault.start_epoch();
@@ -1225,10 +1244,17 @@ fn test_start_epoch_allowed_after_a_stop() {
 // ---------------------------------------------------------------------------
 
 /// The holder deposits 1000 base, and the vault holds 800 base and 100 safe. A
-/// crash to 5.0 base per safe token puts the value (260 safe) under the floor (300).
+/// crash to 5.0 base per safe token puts the value (260 safe) under the floor
+/// (300), and anyone records the stop.
 fn stopped_vault<'a>(e: &'a Env, f: &StratFix) -> StrategyVaultContractClient<'a> {
+    let vault = under_the_floor(e, f);
+    vault.record_stop();
+    vault
+}
+
+/// `stopped_vault` with no recorded stop.
+fn under_the_floor<'a>(e: &'a Env, f: &StratFix) -> StrategyVaultContractClient<'a> {
     let vault = StrategyVaultContractClient::new(e, &f.vault);
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     MockRouterClient::new(e, &f.router).set_out(&100_0000000i128);
     vault.execute_strategy(
         &f.op, &f.router, &f.base, &f.risky, &200_0000000i128, &100_0000000i128, &0u64, &200_000u64, &Vec::new(e),
@@ -1331,26 +1357,6 @@ fn test_redeem_in_kind_leaves_the_other_holder_whole() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #47)")] // StrategyNotStopped
-fn test_redeem_in_kind_refused_before_the_stop() {
-    let e = Env::default();
-    let f = setup_strategy(&e);
-    let vault = StrategyVaultContractClient::new(&e, &f.vault);
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
-    vault.redeem_in_kind(&f.user, &1_0000000i128, &f.user);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #47)")] // StrategyNotStopped
-fn test_redeem_in_kind_refused_without_an_epoch() {
-    let e = Env::default();
-    let f = setup_strategy_with(&e, false);
-    let vault = StrategyVaultContractClient::new(&e, &f.vault);
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
-    vault.redeem_in_kind(&f.user, &1_0000000i128, &f.user);
-}
-
-#[test]
 fn test_redeem_in_kind_stays_open_during_a_pause() {
     let e = Env::default();
     let f = setup_strategy(&e);
@@ -1434,7 +1440,6 @@ fn test_deposit_collects_the_pending_fees_first() {
     let f = setup_strategy(&e);
     let vault = StrategyVaultContractClient::new(&e, &f.vault);
     let recipient = enable_management_fee(&e, &vault);
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
 
     advance_with_prices(&e, &f, 100_000 + 31_536_000, 2 * PRICE_SCALE);
     vault.deposit(&f.user, &1_0000000i128, &f.user);
@@ -1451,7 +1456,6 @@ fn test_deposit_refused_when_the_pending_fee_reaches_the_floor() {
     let f = setup_strategy(&e);
     let vault = StrategyVaultContractClient::new(&e, &f.vault);
     enable_management_fee(&e, &vault);
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
 
     // 1000 base at 3.33 base per safe token: 300.3 safe, just over the floor of 300.
     advance_with_prices(&e, &f, 100_000 + 31_536_000, PRICE_SCALE * 333 / 100);
@@ -1921,7 +1925,15 @@ fn test_constructor_sets_the_guardian_and_the_fee_recipient() {
     let config = fee_config(&e, &base, 0, 0);
     let name = String::from_str(&e, "VS");
     let args = StrategyVaultContractArgs::__constructor(
-        &admin, &base, &admin, &guardian, &recipient, &name, &name, &config,
+        &admin,
+        &base,
+        &admin,
+        &guardian,
+        &recipient,
+        &name,
+        &name,
+        &config,
+        &TEST_DEPOSIT_CAP,
     );
     let vault_addr = e.register(StrategyVaultContract, args);
     let vault = StrategyVaultContractClient::new(&e, &vault_addr);
@@ -2124,11 +2136,17 @@ fn test_share_math_sum_overflow_returns_math_overflow() {
 #[test]
 fn test_share_supply_overflow_returns_math_overflow() {
     setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
-    // The first deposit mints almost `i128::MAX` shares.
+    // A deposit of almost `i128::MAX` shares is refused: `nav * 10^14` of the
+    // share price after the mint is over the limit.
     let assets = i128::MAX / 1_000;
     sac.mint(&user, &assets);
-    vault.deposit(&user, &assets, &user);
+    let overflow = Err(Ok(VaultError::MathOverflow));
+    assert_eq!(vault.try_deposit(&user, &assets, &user), overflow);
+    assert_eq!(vault.total_supply(), 0);
 
+    // A supply of almost `i128::MAX` shares, written in the storage.
+    let supply = i128::MAX - 1;
+    e.as_contract(&vault_addr, || crate::storage::set_total_shares(&e, supply));
     assert_eq!(vault.try_convert_to_assets(&1i128), Err(Ok(view_error())));
 }
 
@@ -2309,7 +2327,6 @@ fn add_risk(e: &Env, f: &StratFix, amount_in: i128, out: i128) -> Result<(), Vau
 /// time is then after the cooldown.
 fn vault_with_both_tokens<'a>(e: &'a Env, f: &StratFix) -> StrategyVaultContractClient<'a> {
     let vault = StrategyVaultContractClient::new(e, &f.vault);
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     assert_eq!(de_risk(e, f, 200_0000000, 100_0000000), Ok(()));
     e.ledger().set_timestamp(100_100);
     vault
@@ -2562,7 +2579,7 @@ fn test_no_history_refuses_deposit_trade_and_fees() {
     assert_eq!(vault.try_mint(&f.user, &amount, &f.user), none);
     assert_eq!(vault.try_safe_price(&f.risky), none);
     assert_eq!(vault.try_collect_fees(), Err(Ok(no_history)));
-    assert_eq!(vault.try_start_epoch(), Err(Ok(no_history)));
+    assert_eq!(vault.try_record_stop(), Err(Ok(no_history)));
     assert_eq!(add_risk(&e, &f, 10_0000000, 20_0000000), Err(no_history));
 
     // The base leg alone has no history.
@@ -2643,7 +2660,6 @@ fn test_de_risk_passes_a_deviating_quote_and_leaves_the_epoch_unchanged() {
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let xlm = symbol_short!("XLM");
     let deviation = Err(Ok(VaultError::OracleDeviation));
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     let epoch = vault.get_epoch();
 
     // A fast fall: the base quote is 20% under its older records, and one safe
@@ -2670,7 +2686,6 @@ fn test_de_risk_passes_with_no_history_and_leaves_the_epoch_unchanged() {
     let vault = StrategyVaultContractClient::new(&e, &f.vault);
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let xlm = symbol_short!("XLM");
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     let epoch = vault.get_epoch();
 
     // The base is at 1.6, a new high of the share value, and its feed has no
@@ -2689,7 +2704,6 @@ fn test_de_risk_on_checked_prices_still_ratchets() {
     let f = setup_strategy(&e);
     let vault = StrategyVaultContractClient::new(&e, &f.vault);
     let oracle = MockReflectorClient::new(&e, &f.oracle);
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
 
     // The base is at 1.6 and its older records agree. One share is worth 0.0008
     // safe: three lock-in steps over the start.
@@ -2709,7 +2723,6 @@ fn test_de_risk_on_a_deviating_quote_keeps_the_other_checks() {
     let vault = StrategyVaultContractClient::new(&e, &f.vault);
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let xlm = symbol_short!("XLM");
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
 
     // The base quote is 20% under its older records. 100 base buy 40 safe.
     oracle.set(&xlm, &(PRICE_SCALE * 8 / 10), &PRICE_SCALE, &100_000u64);
@@ -2867,6 +2880,1261 @@ fn test_one_call_reads_the_base_quote_one_time() {
     assert_eq!(oracle.calls(), (3, 3));
 }
 
+#[test]
+fn test_stale_base_quote_is_refused_for_each_use() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    let stale = VaultError::OracleStale;
+
+    // The safe quote is new. The base quote is one second over the limit.
+    let now = 100_000 + TEST_STALENESS + 1;
+    e.ledger().set_timestamp(now);
+    let safe = 2 * PRICE_SCALE;
+    oracle.set(&symbol_short!("RSK"), &safe, &safe, &now);
+    assert_eq!(vault.try_safe_price(&f.risky), Err(Ok(stale)));
+    let withdraw = vault.try_withdraw(&f.user, &1_0000000i128, &f.user);
+    assert_eq!(withdraw, Err(Ok(stale)));
+    assert_eq!(de_risk(&e, &f, 100_0000000, 50_0000000), Err(stale));
+}
+
+#[test]
+fn test_worst_status_stays_after_a_later_checked_read() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+
+    // A third token, held by the vault, is read before the safe token.
+    let third = new_token(&e);
+    token::StellarAssetClient::new(&e, &third).mint(&f.vault, &10_0000000i128);
+    let oth = symbol_short!("OTH");
+    oracle.set(&oth, &PRICE_SCALE, &PRICE_SCALE, &100_000u64);
+    let mut cfg = vault.get_config();
+    cfg.allowed_tokens = vec![&e, f.base.clone(), third.clone(), f.risky.clone()];
+    cfg.asset_symbols.set(third, oth.clone());
+    vault.set_config(&cfg);
+
+    // The base rises to 1.6: a new high of the share value. The base quote and
+    // the safe quote are checked. The third quote is 50% over its reference.
+    let base = PRICE_SCALE * 16 / 10;
+    oracle.set(&symbol_short!("XLM"), &base, &base, &100_000u64);
+    oracle.set(&oth, &(PRICE_SCALE * 15 / 10), &PRICE_SCALE, &100_000u64);
+    let epoch = vault.get_epoch();
+    assert_eq!(de_risk(&e, &f, 100_0000000, 80_0000000), Ok(()));
+    assert_eq!(vault.get_epoch(), epoch);
+}
+
+#[test]
+fn test_deviation_and_staleness_come_from_the_config() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    let rsk = symbol_short!("RSK");
+    let mean = 2 * PRICE_SCALE;
+
+    // 4% over the mean: refused at 300 bps.
+    oracle.set(&rsk, &(mean * 104 / 100), &mean, &100_000u64);
+    let mut cfg = vault.get_config();
+    cfg.deviation_bps = 300;
+    vault.set_config(&cfg);
+    let deviation = Err(Ok(VaultError::OracleDeviation));
+    assert_eq!(vault.try_safe_price(&f.risky), deviation);
+    // 6% over the mean: accepted at 1000 bps.
+    oracle.set(&rsk, &(mean * 106 / 100), &mean, &100_000u64);
+    cfg.deviation_bps = 1_000;
+    vault.set_config(&cfg);
+    assert_eq!(vault.safe_price(&f.risky), mean * 106 / 100);
+
+    // A staleness of 900 s: an age of 900 s passes, 901 s is stale.
+    oracle.set(&rsk, &mean, &mean, &100_000u64);
+    cfg.staleness = 900;
+    vault.set_config(&cfg);
+    e.ledger().set_timestamp(100_900);
+    assert_eq!(vault.safe_price(&f.risky), mean);
+    e.ledger().set_timestamp(100_901);
+    let stale = Err(Ok(VaultError::OracleStale));
+    assert_eq!(vault.try_safe_price(&f.risky), stale);
+}
+
+#[test]
+fn test_de_risk_on_unchecked_prices_before_an_epoch_is_refused() {
+    let e = Env::default();
+    let f = setup_strategy_with(&e, false);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    let base = PRICE_SCALE * 8 / 10;
+    oracle.set(&symbol_short!("XLM"), &base, &PRICE_SCALE, &100_000u64);
+    let result = de_risk(&e, &f, 100_0000000, 40_0000000);
+    assert_eq!(result, Err(VaultError::EpochNotStarted));
+}
+
+#[test]
+fn test_trade_from_the_base_into_a_third_token_is_strict() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+
+    let third = new_token(&e);
+    token::StellarAssetClient::new(&e, &third).mint(&f.router, &1_000_0000000i128);
+    let mut cfg = vault.get_config();
+    allow(&mut cfg, third.clone());
+    vault.set_config(&cfg);
+
+    // The third quote is 20% over its reference. 100 base buy 83.3 third.
+    let oth = symbol_short!("OTH");
+    oracle.set(&oth, &(PRICE_SCALE * 12 / 10), &PRICE_SCALE, &100_000u64);
+    MockRouterClient::new(&e, &f.router).set_out(&83_3333333i128);
+    let result = vault.try_execute_strategy(
+        &f.op,
+        &f.router,
+        &f.base,
+        &third,
+        &100_0000000i128,
+        &1i128,
+        &vault.get_nonce(),
+        &200_000u64,
+        &Vec::new(&e),
+    );
+    assert_eq!(result, Err(Ok(VaultError::OracleDeviation)));
+}
+
+#[test]
+fn test_reference_age_counts_from_the_last_price() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let p = 2 * PRICE_SCALE;
+    // Three records, 3_000 to 3_600 s older than the last price at 100_000.
+    set_older_records(&e, &f, &[(3_600, p), (3_300, p), (3_000, p)]);
+    // The ledger is 600 s after the last price: from the ledger time, the
+    // records are 3_600 to 4_200 s old.
+    e.ledger().set_timestamp(100_600);
+    assert_eq!(vault.safe_price(&f.risky), p);
+}
+
+#[test]
+fn test_cross_rate_of_zero_is_refused() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    // The base is worth 2 units of account, the safe token 10^-14. The cross
+    // rate rounds to 0, so the vault would value a held token at 0.
+    let base = 2 * PRICE_SCALE;
+    oracle.set(&symbol_short!("XLM"), &base, &base, &100_000u64);
+    oracle.set(&symbol_short!("RSK"), &1i128, &1i128, &100_000u64);
+    let unavailable = Err(Ok(VaultError::PriceUnavailable));
+    assert_eq!(vault.try_safe_price(&f.risky), unavailable);
+}
+
+#[test]
+fn test_de_risk_passes_a_deviating_safe_leg() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+
+    // The safe token is 10% under the mean of its older records.
+    let safe = 2 * PRICE_SCALE;
+    oracle.set(&symbol_short!("RSK"), &(safe * 9 / 10), &safe, &100_000u64);
+    let deviation = Err(Ok(VaultError::OracleDeviation));
+    assert_eq!(vault.try_safe_price(&f.risky), deviation);
+    // 100 base buy 55.5555555 safe at the feed price, and the trade passes.
+    assert_eq!(de_risk(&e, &f, 100_0000000, 55_5555555), Ok(()));
+    assert_eq!(vault.get_nonce(), 1);
+}
+
+/// Accepted behavior: a vault that holds only the base needs no price for an
+/// exit. One unit of the safe token, sent by anyone, makes each exit read the
+/// cross rate, so a fast move of the base then stops each exit with error 41.
+#[test]
+fn test_one_unit_of_the_safe_token_puts_base_exits_under_the_price_rule() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    let assets = 1_0000000i128;
+    let shares = 1_000_0000000i128;
+
+    // A fast fall of the base: 10% under the mean of its older records.
+    let base = PRICE_SCALE * 9 / 10;
+    oracle.set(&symbol_short!("XLM"), &base, &PRICE_SCALE, &100_000u64);
+    assert!(vault.withdraw(&f.user, &assets, &f.user) > 0);
+
+    // A stranger sends one unit of the safe token.
+    let donor = Address::generate(&e);
+    token::StellarAssetClient::new(&e, &f.risky).mint(&donor, &1i128);
+    token::Client::new(&e, &f.risky).transfer(&donor, &f.vault, &1i128);
+
+    let deviation = Err(Ok(VaultError::OracleDeviation));
+    assert_eq!(vault.try_withdraw(&f.user, &assets, &f.user), deviation);
+    assert_eq!(vault.try_redeem(&f.user, &shares, &f.user), deviation);
+}
+
+/// A feed stand-in that returns each answer as a test stores it: any shape,
+/// any type. A test can make one of its calls fail.
+#[contract]
+pub struct StandInFeed;
+
+#[contractimpl]
+impl StandInFeed {
+    pub fn set_answer(e: Env, sym: Symbol, last: Val, records: Val) {
+        let store = e.storage().instance();
+        store.set(&(symbol_short!("last"), sym.clone()), &last);
+        store.set(&(symbol_short!("records"), sym), &records);
+    }
+
+    /// From this call on, the call `name` for `sym` fails.
+    pub fn set_failing(e: Env, sym: Symbol, name: Symbol) {
+        e.storage().instance().set(&(name, sym), &true);
+    }
+
+    /// The count of records that the last `prices` call asked for.
+    pub fn asked(e: Env) -> u32 {
+        let asked = e.storage().instance().get(&symbol_short!("asked"));
+        asked.unwrap_or(0)
+    }
+
+    pub fn lastprice(e: Env, asset: Asset) -> Val {
+        feed_answer(&e, asset, symbol_short!("last"), symbol_short!("lastprice"))
+    }
+
+    pub fn prices(e: Env, asset: Asset, records: u32) -> Val {
+        let store = e.storage().instance();
+        store.set(&symbol_short!("asked"), &records);
+        feed_answer(&e, asset, symbol_short!("records"), symbol_short!("prices"))
+    }
+}
+
+fn feed_answer(e: &Env, asset: Asset, key: Symbol, name: Symbol) -> Val {
+    let Asset::Other(sym) = asset else {
+        return ().into_val(e);
+    };
+    if e.storage().instance().has(&(name, sym.clone())) {
+        panic!("the feed call fails");
+    }
+    let stored = e.storage().instance().get(&(key, sym));
+    stored.unwrap_or(().into_val(e))
+}
+
+/// A vault that reads its prices from a new `StandInFeed`. The base quote is
+/// 1.0 with three older records that agree.
+fn vault_on_stand_in_feed<'a>(
+    e: &'a Env,
+    f: &StratFix,
+) -> (StrategyVaultContractClient<'a>, Address) {
+    let vault = StrategyVaultContractClient::new(e, &f.vault);
+    let feed = e.register(StandInFeed, ());
+    let mut cfg = vault.get_config();
+    cfg.reflector_id = feed.clone();
+    vault.set_config(&cfg);
+    let agree = [(300, PRICE_SCALE), (600, PRICE_SCALE), (900, PRICE_SCALE)];
+    set_feed_answer(e, &feed, &symbol_short!("XLM"), PRICE_SCALE, &agree);
+    (vault, feed)
+}
+
+/// The answer of the feed for `sym`: the last price at 100_000, and the older
+/// records as (seconds before the last price, price).
+fn set_feed_answer(e: &Env, feed: &Address, sym: &Symbol, last: i128, records: &[(i64, i128)]) {
+    let last = PriceData {
+        price: last,
+        timestamp: 100_000,
+    };
+    let mut answer = vec![e, last.clone()];
+    for (seconds_before, price) in records {
+        answer.push_back(PriceData {
+            price: *price,
+            timestamp: (100_000 - seconds_before) as u64,
+        });
+    }
+    let answer: Option<Vec<PriceData>> = Some(answer);
+    StandInFeedClient::new(e, feed).set_answer(sym, &last.into_val(e), &answer.into_val(e));
+}
+
+#[test]
+fn test_vault_asks_the_feed_for_six_records() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let (vault, feed) = vault_on_stand_in_feed(&e, &f);
+    let p = 2 * PRICE_SCALE;
+    let rsk = symbol_short!("RSK");
+    set_feed_answer(&e, &feed, &rsk, p, &[(300, p), (600, p), (900, p)]);
+    assert_eq!(vault.safe_price(&f.risky), p);
+    assert_eq!(StandInFeedClient::new(&e, &feed).asked(), 6);
+}
+
+/// The reference does not depend on the order of the records. It skips a
+/// record at the time of the last price, and it counts each record in the
+/// window, also past the count that the vault asks for. A record that the feed
+/// sends two times counts two times.
+#[test]
+fn test_reference_does_not_depend_on_the_shape_of_the_answer() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let (vault, feed) = vault_on_stand_in_feed(&e, &f);
+    let rsk = symbol_short!("RSK");
+    let p = 2 * PRICE_SCALE;
+    let deviation = Err(Ok(VaultError::OracleDeviation));
+    let none = Err(Ok(VaultError::NoPriceHistory));
+
+    // Oldest first, and a far price at the time of the last price.
+    let shuffled = [(900, p), (600, p), (0, 10 * p), (300, p)];
+    set_feed_answer(&e, &feed, &rsk, p, &shuffled);
+    assert_eq!(vault.safe_price(&f.risky), p);
+
+    // Twelve older records in the window: all twelve make the mean. The six
+    // newest agree with the last price, the six oldest are 12% higher, so the
+    // last price is 5.7% under the mean of twelve.
+    let mut twelve = [(0i64, 0i128); 12];
+    for (i, record) in twelve.iter_mut().enumerate() {
+        let price = if i < 6 { p } else { p * 112 / 100 };
+        *record = ((i as i64 + 1) * 300, price);
+    }
+    set_feed_answer(&e, &feed, &rsk, p, &twelve);
+    assert_eq!(vault.try_safe_price(&f.risky), deviation);
+
+    // One older record, sent three times, makes a reference of three records.
+    set_feed_answer(&e, &feed, &rsk, p, &[(300, p), (300, p), (300, p)]);
+    assert_eq!(vault.safe_price(&f.risky), p);
+    // Two distinct records are not enough.
+    set_feed_answer(&e, &feed, &rsk, p, &[(300, p), (600, p)]);
+    assert_eq!(vault.try_safe_price(&f.risky), none);
+}
+
+#[test]
+fn test_a_failing_prices_call_reads_as_no_history() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let (vault, feed) = vault_on_stand_in_feed(&e, &f);
+    let rsk = symbol_short!("RSK");
+    let p = 2 * PRICE_SCALE;
+    set_feed_answer(&e, &feed, &rsk, p, &[(300, p), (600, p), (900, p)]);
+    assert_eq!(de_risk(&e, &f, 200_0000000, 100_0000000), Ok(()));
+    e.ledger().set_timestamp(100_100);
+
+    // The safe token costs 5.0 base: 800 base and 100 safe are worth 260 safe,
+    // under the floor of 300.
+    let p = 5 * PRICE_SCALE;
+    set_feed_answer(&e, &feed, &rsk, p, &[(300, p), (600, p), (900, p)]);
+    // The `prices` call of the base leg fails.
+    let xlm = symbol_short!("XLM");
+    StandInFeedClient::new(&e, &feed).set_failing(&xlm, &symbol_short!("prices"));
+
+    assert!(vault.strategy_stopped());
+    assert!(vault.withdraw(&f.user, &1_0000000i128, &f.user) > 0);
+    let payout = vault.redeem_in_kind(&f.user, &1_000_0000000i128, &f.user);
+    assert_eq!(payout.len(), 2);
+    assert_eq!(de_risk(&e, &f, 10_0000000, 2_0000000), Ok(()));
+    let none = Err(Ok(VaultError::NoPriceHistory));
+    assert_eq!(vault.try_deposit(&f.user, &1_0000000i128, &f.user), none);
+}
+
+#[test]
+fn test_a_prices_answer_that_cannot_be_read_reads_as_no_history() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let (vault, feed) = vault_on_stand_in_feed(&e, &f);
+    let feed_client = StandInFeedClient::new(&e, &feed);
+    let p = 2 * PRICE_SCALE;
+    let rsk = symbol_short!("RSK");
+    let last: Val = PriceData {
+        price: p,
+        timestamp: 100_000,
+    }
+    .into_val(&e);
+    let none = Err(Ok(VaultError::NoPriceHistory));
+
+    // The answer is a number, not a list.
+    feed_client.set_answer(&rsk, &last, &7u32.into_val(&e));
+    assert_eq!(vault.try_safe_price(&f.risky), none);
+
+    // A list of numbers, not of price records.
+    let numbers: Option<Vec<i128>> = Some(vec![&e, p, p, p, p]);
+    feed_client.set_answer(&rsk, &last, &numbers.into_val(&e));
+    assert_eq!(vault.try_safe_price(&f.risky), none);
+
+    // Three good records and one that the vault cannot read.
+    let mut mixed: Vec<Val> = Vec::new(&e);
+    for seconds_before in [300u64, 600, 900] {
+        let record = PriceData {
+            price: p,
+            timestamp: 100_000 - seconds_before,
+        };
+        mixed.push_back(record.into_val(&e));
+    }
+    mixed.push_back(p.into_val(&e));
+    feed_client.set_answer(&rsk, &last, &mixed.into_val(&e));
+    assert_eq!(vault.try_safe_price(&f.risky), none);
+}
+
+#[test]
+fn test_a_failing_lastprice_call_is_price_unavailable() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let (vault, feed) = vault_on_stand_in_feed(&e, &f);
+    let feed_client = StandInFeedClient::new(&e, &feed);
+    let p = 2 * PRICE_SCALE;
+    let rsk = symbol_short!("RSK");
+    let unavailable = Err(Ok(VaultError::PriceUnavailable));
+
+    // The answer is a number, not a price record.
+    let records: Option<Vec<PriceData>> = None;
+    feed_client.set_answer(&rsk, &p.into_val(&e), &records.into_val(&e));
+    assert_eq!(vault.try_safe_price(&f.risky), unavailable);
+
+    // The call fails.
+    set_feed_answer(&e, &feed, &rsk, p, &[(300, p), (600, p), (900, p)]);
+    assert_eq!(vault.safe_price(&f.risky), p);
+    feed_client.set_failing(&rsk, &symbol_short!("lastprice"));
+    assert_eq!(vault.try_safe_price(&f.risky), unavailable);
+}
+
+// ===========================================================================
+// Stop latch and restart delay. A call that sees the value at or under the
+// floor on checked prices records the stop. Only `start_epoch` clears it, after
+// `restart_delay`. RestartTooEarly = #48, NoShares = #50.
+// ===========================================================================
+
+/// The `epoch` event of the vault of `f`.
+fn epoch_event(
+    e: &Env,
+    f: &StratFix,
+    kind: &str,
+    value: i128,
+    state: &EpochState,
+) -> ContractEvent {
+    let event = events::EpochChanged {
+        kind: Symbol::new(e, kind),
+        value,
+        initial: state.initial,
+        hwm: state.hwm,
+        floor: state.floor,
+        stopped_at: state.stopped_at,
+    };
+    event.to_xdr(e, &f.vault)
+}
+
+/// The epoch of the fixture, with the stop recorded at `stopped_at`.
+fn first_epoch(stopped_at: u64) -> EpochState {
+    EpochState {
+        initial: SHARE_START,
+        hwm: SHARE_START,
+        floor: FLOOR_START,
+        active: true,
+        stopped_at,
+    }
+}
+
+#[test]
+fn test_record_stop_latches_and_emits_epoch_stop() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = under_the_floor(&e, &f);
+    let value = vault.share_value_safe();
+    e.ledger().set_timestamp(100_050);
+
+    assert_eq!(vault.record_stop(), 100_050);
+    let state = first_epoch(100_050);
+    let vault_events = e.events().all().filter_by_contract(&f.vault);
+    let stopped = epoch_event(&e, &f, "stop", value, &state);
+    assert_eq!(vault_events, std::vec![stopped]);
+    assert_eq!(vault.get_epoch(), state);
+}
+
+#[test]
+fn test_record_stop_refused_above_the_floor() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let not_stopped = Err(Ok(VaultError::StrategyNotStopped));
+    assert_eq!(vault.try_record_stop(), not_stopped);
+    assert_eq!(vault.get_epoch(), first_epoch(0));
+}
+
+#[test]
+fn test_record_stop_without_an_epoch_is_refused() {
+    let e = Env::default();
+    let f = setup_strategy_with(&e, false);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
+    let no_epoch = Err(Ok(VaultError::EpochNotStarted));
+    assert_eq!(vault.try_record_stop(), no_epoch);
+}
+
+#[test]
+fn test_record_stop_returns_the_stored_time() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = stopped_vault(&e, &f);
+
+    // The value recovers and the oracle goes stale. The stop stays, and the
+    // call reads no price.
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    let safe = PRICE_SCALE;
+    oracle.set(&symbol_short!("RSK"), &safe, &safe, &100_000u64);
+    e.ledger().set_timestamp(100_000 + TEST_STALENESS + 1);
+    assert_eq!(vault.record_stop(), 100_000);
+    let vault_events = e.events().all().filter_by_contract(&f.vault);
+    assert!(vault_events.events().is_empty());
+    assert_eq!(vault.get_epoch(), first_epoch(100_000));
+}
+
+#[test]
+fn test_record_stop_needs_no_signature_and_works_while_paused() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = under_the_floor(&e, &f);
+    vault.pause(&vault.get_admin());
+    e.set_auths(&[]);
+    assert_eq!(vault.record_stop(), 100_000);
+}
+
+#[test]
+fn test_record_stop_needs_checked_prices() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = under_the_floor(&e, &f);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    let xlm = symbol_short!("XLM");
+
+    // The base quote is 1.0, and its older records are at 1.2.
+    oracle.set(&xlm, &PRICE_SCALE, &(PRICE_SCALE * 12 / 10), &100_000u64);
+    let deviation = Err(Ok(VaultError::OracleDeviation));
+    assert_eq!(vault.try_record_stop(), deviation);
+    oracle.set(&xlm, &PRICE_SCALE, &PRICE_SCALE, &100_000u64);
+    oracle.set_older(&xlm, &None);
+    let none = Err(Ok(VaultError::NoPriceHistory));
+    assert_eq!(vault.try_record_stop(), none);
+    assert_eq!(vault.get_epoch(), first_epoch(0));
+}
+
+#[test]
+fn test_refused_deposit_does_not_latch() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = under_the_floor(&e, &f);
+    let stopped = Err(Ok(VaultError::StrategyStopped));
+    assert_eq!(vault.try_deposit(&f.user, &1_0000000i128, &f.user), stopped);
+    assert_eq!(vault.try_mint(&f.user, &1_0000000i128, &f.user), stopped);
+    assert_eq!(vault.get_epoch(), first_epoch(0));
+}
+
+#[test]
+fn test_de_risk_trade_latches_the_stop() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = under_the_floor(&e, &f);
+    let value = vault.share_value_safe();
+    e.ledger().set_timestamp(100_100);
+
+    // 10 base buy 2 safe at 5.0 base per safe token.
+    assert_eq!(de_risk(&e, &f, 10_0000000, 2_0000000), Ok(()));
+    let state = first_epoch(100_100);
+    let all = e.events().all().filter_by_contract(&f.vault);
+    let vault_events = all.events();
+    assert_eq!(vault_events.len(), 2);
+    assert_eq!(vault_events[0], epoch_event(&e, &f, "stop", value, &state));
+    assert_eq!(vault.get_epoch(), state);
+}
+
+/// The trade sees the value before and after the swap. Either one at or under
+/// the floor records the stop.
+#[test]
+fn test_de_risk_trade_latches_on_the_value_before_or_after() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = under_the_floor(&e, &f);
+    e.ledger().set_timestamp(100_100);
+
+    // 200 base buy 100 safe, worth 500 base: the value after is over the floor.
+    assert_eq!(de_risk(&e, &f, 200_0000000, 100_0000000), Ok(()));
+    assert!(vault.share_value_safe() > FLOOR_START);
+    assert_eq!(vault.get_epoch().stopped_at, 100_100);
+
+    // 798.8 base and 100.6 safe at 4.0 base per safe token: 300.3 safe, over
+    // the floor of 300. 200 base buy 49.5 safe, 1% under the oracle price: the
+    // value after is 299.8.
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    assert_eq!(de_risk(&e, &f, 201_2000000, 100_6000000), Ok(()));
+    advance_with_prices(&e, &f, 100_100, 4 * PRICE_SCALE);
+    assert!(!vault.strategy_stopped());
+    assert_eq!(de_risk(&e, &f, 200_0000000, 49_5000000), Ok(()));
+    assert!(vault.share_value_safe() <= FLOOR_START);
+    assert_eq!(vault.get_epoch().stopped_at, 100_100);
+}
+
+/// After the stop, an exit in kind reads no price of a token that the vault
+/// does not hold.
+#[test]
+fn test_redeem_in_kind_after_the_stop_reads_no_price_of_a_token_not_held() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+
+    // The vault holds only base. The safe token rises to 5.0 base: 200 safe.
+    let safe = 5 * PRICE_SCALE;
+    oracle.set(&symbol_short!("RSK"), &safe, &safe, &100_000u64);
+    vault.record_stop();
+
+    // The safe quote goes stale. The base quote stays new.
+    let now = 100_000 + TEST_STALENESS + 1;
+    e.ledger().set_timestamp(now);
+    oracle.set(&symbol_short!("XLM"), &PRICE_SCALE, &PRICE_SCALE, &now);
+    let shares = vault.balance(&f.user) / 2;
+    let payout = vault.redeem_in_kind(&f.user, &shares, &f.user);
+    assert_eq!(payout.len(), 1);
+}
+
+#[test]
+fn test_redeem_in_kind_latches_the_stop() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = under_the_floor(&e, &f);
+    let value = vault.share_value_safe();
+    e.ledger().set_timestamp(100_100);
+
+    let shares = vault.balance(&f.user) / 2;
+    assert_eq!(vault.redeem_in_kind(&f.user, &shares, &f.user).len(), 2);
+    let state = first_epoch(100_100);
+    let all = e.events().all().filter_by_contract(&f.vault);
+    let vault_events = all.events();
+    assert_eq!(vault_events.len(), 2);
+    assert_eq!(vault_events[0], epoch_event(&e, &f, "stop", value, &state));
+    assert_eq!(vault.get_epoch(), state);
+}
+
+#[test]
+fn test_unchecked_prices_store_no_stop() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = under_the_floor(&e, &f);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    let xlm = symbol_short!("XLM");
+    e.ledger().set_timestamp(100_100);
+
+    // The base quote deviates from its older records. A de-risk trade passes
+    // and sees the value under the floor, but it writes no stop.
+    oracle.set(&xlm, &PRICE_SCALE, &(PRICE_SCALE * 12 / 10), &100_000u64);
+    assert_eq!(de_risk(&e, &f, 10_0000000, 2_0000000), Ok(()));
+    assert_eq!(vault.get_epoch(), first_epoch(0));
+
+    // The base quote has no history. The exit in kind pays, and writes no stop.
+    oracle.set(&xlm, &PRICE_SCALE, &PRICE_SCALE, &100_000u64);
+    oracle.set_older(&xlm, &None);
+    let shares = vault.balance(&f.user) / 2;
+    assert_eq!(vault.redeem_in_kind(&f.user, &shares, &f.user).len(), 2);
+    assert_eq!(vault.get_epoch(), first_epoch(0));
+}
+
+#[test]
+fn test_no_ratchet_while_latched() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = stopped_vault(&e, &f);
+    let epoch = vault.get_epoch();
+
+    // The safe token falls to 1.0 base: the share value is a new high. A
+    // de-risk trade passes and leaves the epoch as it is.
+    advance_with_prices(&e, &f, 100_100, PRICE_SCALE);
+    assert!(vault.share_value_safe() > epoch.hwm);
+    assert_eq!(de_risk(&e, &f, 10_0000000, 10_0000000), Ok(()));
+    assert_eq!(vault.get_epoch(), epoch);
+}
+
+/// The stop stays when the value recovers, for example after a donation.
+#[test]
+fn test_stop_stays_when_the_value_recovers() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = stopped_vault(&e, &f);
+
+    // A stranger sends 3000 base: the value is far over the floor.
+    let donor = Address::generate(&e);
+    token::StellarAssetClient::new(&e, &f.base).mint(&donor, &3_000_0000000i128);
+    token::Client::new(&e, &f.base).transfer(&donor, &f.vault, &3_000_0000000i128);
+    assert!(vault.share_value_safe() > FLOOR_START);
+
+    assert!(vault.strategy_stopped());
+    assert!(vault.de_risk_state().stopped);
+    let stopped = Err(Ok(VaultError::StrategyStopped));
+    assert_eq!(vault.try_deposit(&f.user, &1_0000000i128, &f.user), stopped);
+    e.ledger().set_timestamp(100_100);
+    let add = add_risk(&e, &f, 10_0000000, 50_0000000);
+    assert_eq!(add, Err(VaultError::StrategyStopped));
+    let shares = vault.balance(&f.user) / 2;
+    assert_eq!(vault.redeem_in_kind(&f.user, &shares, &f.user).len(), 2);
+}
+
+#[test]
+fn test_add_risk_after_the_stop_is_refused_before_any_price_read() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = stopped_vault(&e, &f);
+    e.ledger().set_timestamp(100_000 + TEST_STALENESS + 1);
+    let add = add_risk(&e, &f, 10_0000000, 50_0000000);
+    assert_eq!(add, Err(VaultError::StrategyStopped));
+    let sell = de_risk(&e, &f, 10_0000000, 2_0000000);
+    assert_eq!(sell, Err(VaultError::OracleStale));
+    assert_eq!(vault.get_nonce(), 1);
+}
+
+/// The gate of a trade refuses risk after the stop by itself, also when
+/// `execute` does not refuse the trade first. A trade into the safe asset
+/// passes and writes nothing: no ratchet on a new high, no new stop time.
+#[test]
+fn test_trade_gate_refuses_risk_after_the_stop_by_itself() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = stopped_vault(&e, &f);
+    let epoch = vault.get_epoch();
+    e.ledger().set_timestamp(100_100);
+    let high = epoch.hwm * 2;
+    let low = epoch.floor / 2;
+    e.as_contract(&f.vault, || {
+        for checked in [true, false] {
+            let add = crate::floor::check_trade(&e, true, checked, high, high);
+            assert_eq!(add, Err(VaultError::StrategyStopped));
+            let sell = crate::floor::check_trade(&e, false, checked, high, high);
+            assert_eq!(sell, Ok(()));
+            let sell = crate::floor::check_trade(&e, false, checked, low, low);
+            assert_eq!(sell, Ok(()));
+        }
+    });
+    assert_eq!(vault.get_epoch(), epoch);
+}
+
+#[test]
+fn test_fees_run_while_stopped() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = stopped_vault(&e, &f);
+    let recipient = enable_management_fee(&e, &vault);
+    advance_with_prices(&e, &f, 100_000 + 31_536_000, 5 * PRICE_SCALE);
+
+    // One year at 1% of a NAV of 1300 base.
+    assert_eq!(vault.collect_fees(), (13_0000000, 0));
+    assert!(vault.balance(&recipient) > 0);
+}
+
+#[test]
+fn test_epoch_ends_when_supply_reaches_zero() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let shares = vault.balance(&f.user);
+
+    let assets = vault.redeem(&f.user, &shares, &f.user);
+    let ended = epoch_event(&e, &f, "end", 0, &first_epoch(0));
+    let withdraw = events::Withdraw {
+        owner: f.user.clone(),
+        receiver: f.user.clone(),
+        assets,
+        shares,
+    };
+    let vault_events = e.events().all().filter_by_contract(&f.vault);
+    let withdraw = withdraw.to_xdr(&e, &f.vault);
+    assert_eq!(vault_events, std::vec![ended, withdraw]);
+    let no_epoch = EpochState {
+        initial: 0,
+        hwm: 0,
+        floor: 0,
+        active: false,
+        stopped_at: 0,
+    };
+    assert_eq!(vault.get_epoch(), no_epoch);
+
+    // With no epoch, a deposit is open, and a new epoch needs its shares.
+    let no_shares = Err(Ok(VaultError::NoShares));
+    assert_eq!(vault.try_start_epoch(), no_shares);
+    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
+    assert!(vault.start_epoch().active);
+}
+
+#[test]
+fn test_epoch_ends_after_the_stop_when_supply_reaches_zero() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = stopped_vault(&e, &f);
+
+    // The last holder leaves in kind. The `end` event keeps the stop time.
+    vault.redeem_in_kind(&f.user, &vault.balance(&f.user), &f.user);
+    let ended = epoch_event(&e, &f, "end", 0, &first_epoch(100_000));
+    let all = e.events().all().filter_by_contract(&f.vault);
+    let vault_events = all.events();
+    assert_eq!(vault_events.len(), 2);
+    assert_eq!(vault_events[0], ended);
+    assert!(!vault.get_epoch().active);
+    assert_eq!(vault.get_epoch().stopped_at, 0);
+    assert!(!vault.strategy_stopped());
+}
+
+#[test]
+fn test_burn_of_the_last_share_ends_the_epoch() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    vault.burn(&f.user, &(vault.balance(&f.user) - 1));
+    assert!(vault.get_epoch().active);
+    vault.burn(&f.user, &1i128);
+    assert!(!vault.get_epoch().active);
+}
+
+#[test]
+fn test_start_epoch_refused_under_the_floor_until_the_stop_is_recorded() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = under_the_floor(&e, &f);
+    let live = Err(Ok(VaultError::EpochActive));
+    assert_eq!(vault.try_start_epoch(), live);
+    vault.record_stop();
+    assert_eq!(vault.start_epoch().stopped_at, 0);
+}
+
+#[test]
+fn test_start_epoch_waits_for_the_restart_delay() {
+    let e = Env::default();
+    let f = setup_strategy_with_delay(&e, true, 86_400);
+    let vault = stopped_vault(&e, &f);
+    let crash = 5 * PRICE_SCALE;
+
+    advance_with_prices(&e, &f, 100_000 + 86_399, crash);
+    let too_early = Err(Ok(VaultError::RestartTooEarly));
+    assert_eq!(vault.try_start_epoch(), too_early);
+
+    // At the end of the delay, the new epoch needs checked prices.
+    advance_with_prices(&e, &f, 100_000 + 86_400, crash);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    oracle.set_older(&symbol_short!("XLM"), &None);
+    let none = Err(Ok(VaultError::NoPriceHistory));
+    assert_eq!(vault.try_start_epoch(), none);
+
+    advance_with_prices(&e, &f, 100_000 + 86_400, crash);
+    let epoch = vault.start_epoch();
+    assert_eq!(epoch.stopped_at, 0);
+    assert!(!vault.strategy_stopped());
+    assert!(vault.deposit(&f.user, &1_0000000i128, &f.user) > 0);
+}
+
+#[test]
+fn test_start_epoch_needs_shares() {
+    let e = Env::default();
+    let f = setup_strategy_with(&e, false);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let no_shares = Err(Ok(VaultError::NoShares));
+    assert_eq!(vault.try_start_epoch(), no_shares);
+
+    // A donation is no share.
+    token::StellarAssetClient::new(&e, &f.base).mint(&f.vault, &1i128);
+    assert_eq!(vault.try_start_epoch(), no_shares);
+}
+
+#[test]
+fn test_start_epoch_runs_the_fee_step_first() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = stopped_vault(&e, &f);
+    let recipient = enable_management_fee(&e, &vault);
+    advance_with_prices(&e, &f, 100_000 + 31_536_000, 5 * PRICE_SCALE);
+    let value_before_fees = vault.share_value_safe();
+
+    let epoch = vault.start_epoch();
+    assert!(vault.balance(&recipient) > 0);
+    assert!(epoch.initial < value_before_fees);
+    assert_eq!(epoch.initial, vault.share_value_safe());
+    assert_eq!(vault.collect_fees(), (0, 0));
+}
+
+// ---------------------------------------------------------------------------
+// The view of the keeper for a trade into the safe asset.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_de_risk_state_answers_in_a_deviating_round() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    let xlm = symbol_short!("XLM");
+
+    // A fast fall of the base: 10% under the mean of its older records. Each
+    // view of today refuses, and the new view answers.
+    let fallen = PRICE_SCALE * 9 / 10;
+    oracle.set(&xlm, &fallen, &PRICE_SCALE, &100_100u64);
+    let deviation = Err(Ok(VaultError::OracleDeviation));
+    assert_eq!(vault.try_share_value_safe(), deviation);
+    assert_eq!(vault.try_safe_price(&f.risky), deviation);
+    let state = vault.de_risk_state();
+    assert!(!state.checked);
+
+    // The same last prices, with older records that agree, give the same
+    // values through the views of today.
+    oracle.set(&xlm, &fallen, &fallen, &100_100u64);
+    let expected = DeRiskState {
+        nav: vault.total_assets(),
+        share_value: vault.share_value_safe(),
+        floor: FLOOR_START,
+        stopped: false,
+        stopped_at: 0,
+        safe_price: vault.safe_price(&f.risky),
+        checked: false,
+    };
+    assert_eq!(state, expected);
+    assert!(vault.de_risk_state().checked);
+
+    // The keeper sizes a trade from the answer: 100 base buy 45 safe.
+    oracle.set(&xlm, &fallen, &PRICE_SCALE, &100_100u64);
+    let out = 100_0000000 * PRICE_SCALE / state.safe_price;
+    assert_eq!(out, 45_0000000);
+    assert_eq!(de_risk(&e, &f, 100_0000000, out), Ok(()));
+}
+
+#[test]
+fn test_de_risk_state_answers_with_no_history() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    let checked = vault.de_risk_state();
+    assert!(checked.checked);
+
+    oracle.set_older(&symbol_short!("XLM"), &None);
+    let none = Err(Ok(VaultError::NoPriceHistory));
+    assert_eq!(vault.try_safe_price(&f.risky), none);
+    let state = vault.de_risk_state();
+    let expected = DeRiskState {
+        checked: false,
+        ..checked
+    };
+    assert_eq!(state, expected);
+}
+
+#[test]
+fn test_de_risk_state_fails_on_a_bad_quote() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    let rsk = symbol_short!("RSK");
+    let safe = 2 * PRICE_SCALE;
+    let unavailable = Err(Ok(VaultError::PriceUnavailable));
+
+    // A quote of zero, and a quote dated after the ledger time.
+    oracle.set(&rsk, &0i128, &safe, &100_100u64);
+    assert_eq!(vault.try_de_risk_state(), unavailable);
+    oracle.set(&rsk, &safe, &safe, &100_101u64);
+    assert_eq!(vault.try_de_risk_state(), unavailable);
+
+    // A stale quote.
+    oracle.set(&rsk, &safe, &safe, &100_100u64);
+    e.ledger().set_timestamp(100_100 + TEST_STALENESS + 1);
+    let stale = Err(Ok(VaultError::OracleStale));
+    assert_eq!(vault.try_de_risk_state(), stale);
+
+    // No quote for the symbol.
+    e.ledger().set_timestamp(100_100);
+    let mut cfg = vault.get_config();
+    let unknown = symbol_short!("NONE");
+    cfg.asset_symbols.set(f.risky.clone(), unknown);
+    vault.set_config(&cfg);
+    assert_eq!(vault.try_de_risk_state(), unavailable);
+}
+
+#[test]
+fn test_de_risk_state_gives_the_stop_and_writes_nothing() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = under_the_floor(&e, &f);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+
+    // Under the floor, with a deviating base quote: the view sees the stop.
+    let xlm = symbol_short!("XLM");
+    oracle.set(&xlm, &PRICE_SCALE, &(PRICE_SCALE * 12 / 10), &100_000u64);
+    let state = vault.de_risk_state();
+    assert!(state.stopped && !state.checked);
+    assert_eq!((state.floor, state.stopped_at), (FLOOR_START, 0));
+
+    // On checked prices the view still records nothing.
+    oracle.set(&xlm, &PRICE_SCALE, &PRICE_SCALE, &100_000u64);
+    assert!(vault.de_risk_state().stopped);
+    assert_eq!(vault.get_epoch(), first_epoch(0));
+
+    vault.record_stop();
+    let state = vault.de_risk_state();
+    assert!(state.stopped && state.checked);
+    assert_eq!(state.stopped_at, 100_000);
+}
+
+#[test]
+fn test_de_risk_state_without_an_epoch() {
+    let e = Env::default();
+    let f = setup_strategy_with(&e, false);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
+    let state = vault.de_risk_state();
+    let expected = DeRiskState {
+        nav: 1_000_0000000,
+        share_value: SHARE_START,
+        floor: 0,
+        stopped: false,
+        stopped_at: 0,
+        safe_price: 2 * PRICE_SCALE,
+        checked: true,
+    };
+    assert_eq!(state, expected);
+}
+
+// ---------------------------------------------------------------------------
+// Exit in kind before the stop: the base asset first.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_redeem_in_kind_pays_base_first_above_the_floor() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    vault.pause(&vault.get_admin());
+
+    // 800 base and 100 safe at 2.0. Half of the shares is worth about 500
+    // base, and the base balance pays all of it, as `redeem` does.
+    let shares = vault.balance(&f.user) / 2;
+    let value = vault.preview_redeem(&shares);
+    let payout = vault.redeem_in_kind(&f.user, &shares, &f.user);
+    assert_eq!(payout, vec![&e, (f.base.clone(), value)]);
+    let safe_left = token::Client::new(&e, &f.risky).balance(&f.vault);
+    assert_eq!(safe_left, 100_0000000);
+}
+
+#[test]
+fn test_redeem_in_kind_pays_the_rest_in_the_other_tokens() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    let receiver = Address::generate(&e);
+
+    // 90% of the shares is worth about 900 base: all 800 base, and the rest
+    // as a fraction of the 100 safe, which are worth 200 base.
+    let shares = vault.balance(&f.user) * 9 / 10;
+    let value = vault.preview_redeem(&shares);
+    let safe_out = 100_0000000 * (value - 800_0000000) / 200_0000000;
+    let payout = vault.redeem_in_kind(&f.user, &shares, &receiver);
+    let expected = vec![
+        &e,
+        (f.base.clone(), 800_0000000i128),
+        (f.risky.clone(), safe_out),
+    ];
+    assert_eq!(payout, expected);
+    let base = token::Client::new(&e, &f.base);
+    let safe = token::Client::new(&e, &f.risky);
+    assert_eq!(base.balance(&receiver), 800_0000000);
+    assert_eq!(safe.balance(&receiver), safe_out);
+    assert_eq!(vault.get_epoch(), first_epoch(0));
+}
+
+#[test]
+fn test_redeem_in_kind_before_the_stop_refuses_shares_too_small_to_pay() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    let nothing = Err(Ok(VaultError::InvalidRedeemAmount));
+    assert_eq!(vault.try_redeem_in_kind(&f.user, &1i128, &f.user), nothing);
+}
+
+#[test]
+fn test_redeem_in_kind_without_an_epoch_pays_base_first() {
+    let e = Env::default();
+    let f = setup_strategy_with(&e, false);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
+    let shares = vault.balance(&f.user) / 4;
+    let value = vault.preview_redeem(&shares);
+    let payout = vault.redeem_in_kind(&f.user, &shares, &f.user);
+    assert_eq!(payout, vec![&e, (f.base.clone(), value)]);
+}
+
+/// Each exit in kind pays at most the value of its shares at the prices of
+/// the call. It pays less by at most one unit of each other token, and two base
+/// units for the rounded-up value of the other tokens.
+#[test]
+fn test_redeem_in_kind_never_pays_more_than_the_value_of_the_shares() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+
+    // 100 base, 450 safe and 30 of a third token.
+    assert_eq!(de_risk(&e, &f, 900_0000000, 450_0000000), Ok(()));
+    let third = new_token(&e);
+    token::StellarAssetClient::new(&e, &third).mint(&f.vault, &30_0000000i128);
+    let mut cfg = vault.get_config();
+    allow(&mut cfg, third.clone());
+    vault.set_config(&cfg);
+
+    let cases = [
+        (7, 2 * PRICE_SCALE + 12_345, 3 * PRICE_SCALE - 777),
+        (3, 2 * PRICE_SCALE - 98_765, 3 * PRICE_SCALE + 1),
+        (5, 2 * PRICE_SCALE + 1, 3 * PRICE_SCALE - 3),
+        (2, 2 * PRICE_SCALE + 3_333_333, 3 * PRICE_SCALE + 7_777_777),
+        (1, 2 * PRICE_SCALE - 1, 3 * PRICE_SCALE - 1),
+    ];
+    for (part, safe_price, third_price) in cases {
+        let (rsk, oth) = (symbol_short!("RSK"), symbol_short!("OTH"));
+        oracle.set(&rsk, &safe_price, &safe_price, &100_000u64);
+        oracle.set(&oth, &third_price, &third_price, &100_000u64);
+        assert!(!vault.strategy_stopped());
+        let shares = vault.balance(&f.user) / part;
+        let value = vault.preview_redeem(&shares);
+        let payout = vault.redeem_in_kind(&f.user, &shares, &f.user);
+
+        // The value of the payout, scaled by PRICE_SCALE.
+        let mut paid = 0i128;
+        for (token_addr, amount) in payout.iter() {
+            let price = if token_addr == f.base {
+                PRICE_SCALE
+            } else if token_addr == f.risky {
+                safe_price
+            } else {
+                third_price
+            };
+            paid += amount * price;
+        }
+        assert!(paid <= value * PRICE_SCALE, "case {part}: over the value");
+        let least = value * PRICE_SCALE - (safe_price + third_price + 2 * PRICE_SCALE);
+        assert!(paid >= least, "case {part}: too little");
+    }
+    assert_eq!(vault.total_supply(), 0);
+}
+
+/// The fraction divides by the value of the other tokens rounded up. A token
+/// with a low price and a large balance shows the rounding.
+#[test]
+fn test_redeem_in_kind_divides_by_the_other_value_rounded_up() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+
+    // 1000 base, and 1_000_000 of a third token at 0.001 base and a fraction.
+    let third = new_token(&e);
+    let balance = 1_000_000_0000000i128;
+    token::StellarAssetClient::new(&e, &third).mint(&f.vault, &balance);
+    let mut cfg = vault.get_config();
+    allow(&mut cfg, third.clone());
+    vault.set_config(&cfg);
+    let price = PRICE_SCALE / 1_000 + 7;
+    oracle.set(&symbol_short!("OTH"), &price, &price, &100_000u64);
+
+    let shares = vault.balance(&f.user) * 3 / 4;
+    let rest = vault.preview_redeem(&shares) - 1_000_0000000;
+    let others = (balance * price + PRICE_SCALE - 1) / PRICE_SCALE;
+    let payout = vault.redeem_in_kind(&f.user, &shares, &f.user);
+    let expected = vec![
+        &e,
+        (f.base.clone(), 1_000_0000000i128),
+        (third, balance * rest / others),
+    ];
+    assert_eq!(payout, expected);
+}
+
+#[test]
+fn test_last_holder_can_leave_in_kind() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    let receiver = Address::generate(&e);
+
+    let payout = vault.redeem_in_kind(&f.user, &vault.balance(&f.user), &receiver);
+    assert_eq!(payout.len(), 2);
+    assert_eq!(vault.total_supply(), 0);
+    assert!(!vault.get_epoch().active);
+    // The virtual offset keeps less than one base unit of value in the vault.
+    let base_out = token::Client::new(&e, &f.base).balance(&receiver);
+    assert_eq!(base_out, 800_0000000);
+    let safe_left = token::Client::new(&e, &f.risky).balance(&f.vault);
+    assert!(safe_left <= 1);
+}
+
+/// A deposit and an exit in kind in a row return only base: the depositor
+/// cannot swap base for the safe token at the oracle price.
+#[test]
+fn test_deposit_then_redeem_in_kind_returns_only_base() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+
+    // The vault holds only the safe token: 1000 base sold for 500 safe.
+    assert_eq!(de_risk(&e, &f, 1_000_0000000, 500_0000000), Ok(()));
+    let attacker = Address::generate(&e);
+    token::StellarAssetClient::new(&e, &f.base).mint(&attacker, &300_0000000i128);
+
+    let shares = vault.deposit(&attacker, &300_0000000i128, &attacker);
+    let payout = vault.redeem_in_kind(&attacker, &shares, &attacker);
+    assert_eq!(payout.len(), 1);
+    let (token_addr, amount) = payout.get_unchecked(0);
+    assert_eq!(token_addr, f.base);
+    assert!(amount <= 300_0000000);
+    assert_eq!(token::Client::new(&e, &f.risky).balance(&attacker), 0);
+}
+
+/// A donation of the safe token lifts the claim of each holder, so the donor
+/// gets back only his part of it.
+#[test]
+fn test_safe_token_donation_does_not_open_a_cheap_swap() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    assert_eq!(de_risk(&e, &f, 1_000_0000000, 500_0000000), Ok(()));
+
+    let attacker = Address::generate(&e);
+    token::StellarAssetClient::new(&e, &f.base).mint(&attacker, &300_0000000i128);
+    token::StellarAssetClient::new(&e, &f.risky).mint(&attacker, &100_0000000i128);
+    let shares = vault.deposit(&attacker, &300_0000000i128, &attacker);
+    token::Client::new(&e, &f.risky).transfer(&attacker, &f.vault, &100_0000000i128);
+    vault.redeem_in_kind(&attacker, &shares, &attacker);
+
+    // 300 base and 100 safe (worth 200 base) went in. Less comes back.
+    let base_back = token::Client::new(&e, &f.base).balance(&attacker);
+    let safe_back = token::Client::new(&e, &f.risky).balance(&attacker);
+    assert_eq!(base_back, 300_0000000);
+    assert!(base_back + 2 * safe_back < 500_0000000);
+}
+
+#[test]
+fn test_max_withdraw_is_limited_by_the_base_balance() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+
+    // The shares are worth about 1000 base, and the vault holds 800 base.
+    let shares = vault.balance(&f.user);
+    assert!(vault.preview_redeem(&shares) > 800_0000000);
+    assert_eq!(vault.max_withdraw(&f.user), 800_0000000);
+    let max_shares = vault.max_redeem(&f.user);
+    assert!(max_shares < shares);
+    assert!(vault.preview_redeem(&max_shares) <= 800_0000000);
+    assert!(vault.preview_redeem(&(max_shares + 1_000)) > 800_0000000);
+    assert!(vault.redeem(&f.user, &max_shares, &f.user) <= 800_0000000);
+
+    // A holder whose shares are worth less than the base balance.
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    let other = Address::generate(&e);
+    vault.transfer(&f.user, &other, &(vault.balance(&f.user) / 10));
+    let value = vault.preview_redeem(&vault.balance(&other));
+    assert_eq!(vault.max_withdraw(&other), value);
+    assert_eq!(vault.max_redeem(&other), vault.balance(&other));
+    let other_shares = vault.balance(&other);
+    assert_eq!(vault.withdraw(&other, &value, &other), other_shares);
+}
+
 // ===========================================================================
 // Config bounds. The constructor and `set_config` share one validator.
 // InvalidConfig = #32, ImmutableConfig = #33, TokenStillHeld = #34.
@@ -2914,10 +4182,20 @@ fn fail_if_set(e: &Env) {
 /// Deploy a vault whose admin holds each role. A constructor that fails gives
 /// its contract error code, read from the panic of `register`.
 fn try_deploy(e: &Env, base: &Address, config: &StrategyConfig) -> Result<Address, Option<u32>> {
+    try_deploy_with_cap(e, base, config, TEST_DEPOSIT_CAP)
+}
+
+/// `try_deploy` with a deposit cap.
+fn try_deploy_with_cap(
+    e: &Env,
+    base: &Address,
+    config: &StrategyConfig,
+    cap: i128,
+) -> Result<Address, Option<u32>> {
     let admin = Address::generate(e);
     let name = String::from_str(e, "VS");
     let args = StrategyVaultContractArgs::__constructor(
-        &admin, base, &admin, &admin, &admin, &name, &name, config,
+        &admin, base, &admin, &admin, &admin, &name, &name, config, &cap,
     );
     let deploy = || e.register(StrategyVaultContract, args);
     let panic = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(deploy)) {
@@ -3187,7 +4465,6 @@ fn test_set_config_lets_a_token_with_a_failing_balance_leave() {
     let e = Env::default();
     let f = setup_strategy(&e);
     let vault = StrategyVaultContractClient::new(&e, &f.vault);
-    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
     let other = e.register(StandInToken, (7u32,));
     let token = StandInTokenClient::new(&e, &other);
     let without_other = vault.get_config();
@@ -3288,6 +4565,23 @@ fn test_share_decimals_are_the_asset_decimals_plus_the_offset() {
     assert_eq!(try_deploy(&e, &huge, &cfg), Err(Some(30)));
 }
 
+#[test]
+fn test_entering_token_first_in_the_list_needs_the_base_decimals() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let six = e.register(StandInToken, (6u32,));
+    let mut cfg = vault.get_config();
+    let mut tokens = vec![&e, six.clone()];
+    for token in cfg.allowed_tokens.iter() {
+        tokens.push_back(token);
+    }
+    cfg.allowed_tokens = tokens;
+    cfg.asset_symbols.set(six, symbol_short!("OTH"));
+    let invalid = Err(Ok(VaultError::InvalidConfig));
+    assert_eq!(vault.try_set_config(&cfg), invalid);
+}
+
 // ===========================================================================
 // Admin events and the two-step admin change
 // ===========================================================================
@@ -3308,7 +4602,15 @@ fn deploy_with_roles(e: &Env, base: &Address, config: &StrategyConfig) -> Roles 
     let recipient = Address::generate(e);
     let name = String::from_str(e, "VS");
     let args = StrategyVaultContractArgs::__constructor(
-        &admin, base, &operator, &guardian, &recipient, &name, &name, config,
+        &admin,
+        base,
+        &operator,
+        &guardian,
+        &recipient,
+        &name,
+        &name,
+        config,
+        &TEST_DEPOSIT_CAP,
     );
     let vault = e.register(StrategyVaultContract, args);
     Roles {
@@ -3360,6 +4662,11 @@ fn test_constructor_emits_the_roles_and_the_config() {
         admin: r.admin.clone(),
         config,
     };
+    let cap_set = events::DepositCapSet {
+        admin: r.admin.clone(),
+        previous: None,
+        new: TEST_DEPOSIT_CAP,
+    };
     assert_eq!(
         emitted,
         std::vec![
@@ -3368,6 +4675,7 @@ fn test_constructor_emits_the_roles_and_the_config() {
             role("guardian", &r.guardian),
             role("fee_recipient", &r.recipient),
             config_set.to_xdr(&e, &r.vault),
+            cap_set.to_xdr(&e, &r.vault),
         ],
     );
 
@@ -3453,6 +4761,7 @@ fn test_start_epoch_emits_the_epoch_event() {
     let oracle = MockReflectorClient::new(&e, &f.oracle);
     let crash = 5 * PRICE_SCALE;
     oracle.set(&symbol_short!("RSK"), &crash, &crash, &100_000u64);
+    vault.record_stop();
     vault.start_epoch();
     let value = SHARE_START * 2 / 5;
     assert_eq!(emitted(), started(value, value * 6 / 10));
@@ -3643,6 +4952,7 @@ fn test_admin_events_have_their_topics_and_data() {
     // The constructor: each role has no previous address.
     let first = |role: &str, new: &Address| raw(role_set(role), (void, new).into_val(&e));
     let config_topics = (symbol_short!("config"), r.admin.clone()).into_val(&e);
+    let cap_topics = || (Symbol::new(&e, "deposit_cap"), r.admin.clone()).into_val(&e);
     let constructed = vec![
         &e,
         first("admin", &r.admin),
@@ -3650,6 +4960,7 @@ fn test_admin_events_have_their_topics_and_data() {
         first("guardian", &r.guardian),
         first("fee_recipient", &r.recipient),
         raw(config_topics, config.clone().into_val(&e)),
+        raw(cap_topics(), (void, TEST_DEPOSIT_CAP).into_val(&e)),
     ];
     assert_eq!(emitted(), constructed);
 
@@ -3657,6 +4968,10 @@ fn test_admin_events_have_their_topics_and_data() {
     vault.set_operator(&next);
     let data = (r.operator.clone(), next.clone()).into_val(&e);
     assert_eq!(emitted(), vec![&e, raw(role_set("operator"), data)]);
+
+    vault.set_deposit_cap(&7i128);
+    let data = (TEST_DEPOSIT_CAP, 7i128).into_val(&e);
+    assert_eq!(emitted(), vec![&e, raw(cap_topics(), data)]);
 
     // The data of a proposal is a list of one value, so a cleared proposal
     // gives [void] and not a bare void.
@@ -3679,6 +4994,7 @@ fn test_admin_events_have_their_topics_and_data() {
         hwm: 3,
         floor: 4,
         active: true,
+        stopped_at: 6,
     };
     for kind in ["start", "stop", "end"] {
         e.as_contract(&r.vault, || events::epoch(&e, kind, 1, &state, 5));
@@ -3912,4 +5228,673 @@ fn test_upgrade_works_while_paused() {
 fn test_upgrade_to_a_hash_that_is_not_uploaded_fails_in_the_host() {
     setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, _user);
     vault.upgrade(&BytesN::from_array(&e, &[7u8; 32]));
+}
+
+// ===========================================================================
+// Entry fee, high-water mark after a mint, and deposit cap.
+// DepositCapExceeded = #49.
+// ===========================================================================
+
+/// Set the entry fee of the vault.
+fn set_entry_fee(vault: &StrategyVaultContractClient, bps: u32) {
+    let mut cfg = vault.get_config();
+    cfg.entry_fee_bps = bps;
+    vault.set_config(&cfg);
+}
+
+/// `max_deposit` and `max_mint` of `user`.
+fn deposit_limits(vault: &StrategyVaultContractClient, user: &Address) -> (i128, i128) {
+    (vault.max_deposit(user), vault.max_mint(user))
+}
+
+/// The share price that the fee step compares with the high-water mark.
+fn share_price_of(vault: &StrategyVaultContractClient, nav: i128) -> i128 {
+    nav * PRICE_SCALE / vault.total_supply()
+}
+
+#[test]
+fn test_deposit_keeps_the_entry_fee_in_the_vault() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    set_entry_fee(&vault, 100);
+
+    // 101 stroops: the fee of 1.01 rounds up to 2, so 99 make the shares.
+    assert_eq!(vault.preview_deposit(&101i128), 99_000);
+    assert_eq!(vault.deposit(&user, &101i128, &user), 99_000);
+    let deposit = events::Deposit {
+        from: user.clone(),
+        receiver: user.clone(),
+        assets: 101,
+        shares: 99_000,
+    };
+    let emitted = e.events().all().filter_by_contract(&vault_addr);
+    assert_eq!(emitted, std::vec![deposit.to_xdr(&e, &vault_addr)]);
+    assert_eq!(tc.balance(&vault_addr), 101);
+    vault.redeem(&user, &99_000i128, &user);
+    assert_eq!(vault.total_supply(), 0);
+    let left = tc.balance(&vault_addr);
+
+    // A first deposit of 1000 makes shares on 990.
+    let first = Address::generate(&e);
+    sac.mint(&first, &1_000_0000000i128);
+    let first_shares = vault.deposit(&first, &1_000_0000000i128, &first);
+    assert_eq!(first_shares, 990_0000000 * 1_000 / (left + 1));
+    let held = tc.balance(&vault_addr);
+    let supply = vault.total_supply();
+    assert_eq!(held, left + 1_000_0000000);
+
+    // A second deposit of 1000 pays its fee of 10 to the holders.
+    let preview = vault.preview_deposit(&1_000_0000000i128);
+    let second = vault.deposit(&user, &1_000_0000000i128, &user);
+    assert_eq!(second, preview);
+    assert_eq!(second, 990_0000000 * (supply + 1_000) / (held + 1));
+    assert_eq!(tc.balance(&vault_addr), held + 1_000_0000000);
+    let value = vault.convert_to_assets(&first_shares);
+    assert!(value > 1_004_0000000, "{value}");
+}
+
+#[test]
+fn test_mint_and_preview_mint_include_the_entry_fee() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    set_entry_fee(&vault, 100);
+
+    // 1,000,000 shares need 1000 stroops net, and 1000 / 0.99 = 1010.1 rounds up.
+    assert_eq!(vault.preview_mint(&1_000_000i128), 1_011);
+    assert_eq!(vault.mint(&user, &1_000_000i128, &user), 1_011);
+    let deposit = events::Deposit {
+        from: user.clone(),
+        receiver: user.clone(),
+        assets: 1_011,
+        shares: 1_000_000,
+    };
+    let emitted = e.events().all().filter_by_contract(&vault_addr);
+    assert_eq!(emitted, std::vec![deposit.to_xdr(&e, &vault_addr)]);
+    assert_eq!(vault.balance(&user), 1_000_000);
+    assert_eq!(tc.balance(&vault_addr), 1_011);
+
+    // The assets of a mint always buy the shares through `deposit`.
+    for shares in [1i128, 999, 1_000, 123_456_789, 7_000_0000000_000] {
+        let assets = vault.preview_mint(&shares);
+        assert!(vault.preview_deposit(&assets) >= shares, "{shares}");
+        assert!(vault.preview_deposit(&(assets - 1)) < shares, "{shares}");
+    }
+}
+
+/// Plan A0 point 4: one stroop in the empty vault before the first deposit.
+#[test]
+fn test_one_stroop_before_the_first_deposit_charges_no_performance_fee() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    vault.set_config(&fee_config(&e, &token_addr, 0, 2_000));
+    sac.mint(&vault_addr, &1i128);
+
+    // The stroop halves the shares of the deposit, and doubles the share price.
+    let shares = vault.deposit(&user, &1_000_0000000i128, &user);
+    assert_eq!(shares, 1_000_0000000 * 1_000 / 2);
+    let price = share_price_of(&vault, 1_000_0000000 + 1);
+    assert_eq!(vault.get_high_water_mark(), price);
+
+    e.ledger().set_timestamp(31_536_000);
+    assert_eq!(vault.collect_fees(), (0, 0));
+    assert_eq!(vault.balance(&admin), 0);
+    assert_eq!(vault.total_supply(), shares);
+}
+
+#[test]
+fn test_entry_fee_is_not_charged_as_performance() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    let mut cfg = fee_config(&e, &token_addr, 0, 2_000);
+    cfg.entry_fee_bps = 100;
+    vault.set_config(&cfg);
+
+    vault.deposit(&user, &1_000_0000000i128, &user);
+    let price = share_price_of(&vault, 1_000_0000000);
+    assert_eq!(vault.get_high_water_mark(), price);
+    vault.deposit(&user, &1_000_0000000i128, &user);
+    let price = share_price_of(&vault, 2_000_0000000);
+    assert_eq!(vault.get_high_water_mark(), price);
+    e.ledger().set_timestamp(31_536_000);
+    assert_eq!(vault.collect_fees(), (0, 0));
+    assert_eq!(vault.balance(&admin), 0);
+
+    // A real gain of 100 is still charged: 20 % of it, rounded down.
+    let hwm = vault.get_high_water_mark();
+    sac.mint(&vault_addr, &100_0000000i128);
+    let supply = vault.total_supply();
+    let profit = (share_price_of(&vault, 2_100_0000000) - hwm) * supply / PRICE_SCALE;
+    assert_eq!(vault.collect_fees(), (0, profit * 2_000 / 10_000));
+    assert!(profit > 99_9000000, "{profit}");
+}
+
+#[test]
+fn test_mint_aligns_the_high_water_mark() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    let mut cfg = fee_config(&e, &token_addr, 0, 2_000);
+    cfg.entry_fee_bps = 100;
+    vault.set_config(&cfg);
+    sac.mint(&vault_addr, &1i128);
+
+    let assets = vault.mint(&user, &1_000_000_0000000i128, &user);
+    let price = share_price_of(&vault, assets + 1);
+    assert_eq!(vault.get_high_water_mark(), price);
+    e.ledger().set_timestamp(31_536_000);
+    assert_eq!(vault.collect_fees(), (0, 0));
+    assert_eq!(vault.balance(&admin), 0);
+}
+
+/// After a loss, a deposit leaves the high-water mark where it is.
+#[test]
+fn test_deposit_never_lowers_the_high_water_mark() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    let hwm = vault.get_high_water_mark();
+    assert_eq!(hwm, share_price_of(&vault, 1_000_0000000));
+
+    // The safe token falls from 2.0 to 1.0 base: the NAV falls from 1000 to 900.
+    advance_with_prices(&e, &f, 100_100, PRICE_SCALE);
+    vault.deposit(&f.user, &100_0000000i128, &f.user);
+    assert!(share_price_of(&vault, vault.total_assets()) < hwm);
+    assert_eq!(vault.get_high_water_mark(), hwm);
+    vault.mint(&f.user, &100_0000000_000i128, &f.user);
+    assert_eq!(vault.get_high_water_mark(), hwm);
+}
+
+#[test]
+fn test_constructor_sets_the_deposit_cap() {
+    let e = Env::default();
+    e.mock_all_auths();
+    let base = new_token(&e);
+    let config = base_config(&e, &base, 1_000_000_0000000, 60);
+    for cap in [500_0000000, 0] {
+        let vault = try_deploy_with_cap(&e, &base, &config, cap).unwrap();
+        let client = StrategyVaultContractClient::new(&e, &vault);
+        assert_eq!(client.get_deposit_cap(), cap);
+    }
+    assert_eq!(try_deploy_with_cap(&e, &base, &config, -1), Err(Some(32)));
+}
+
+#[test]
+fn test_set_deposit_cap_needs_the_admin_and_a_cap_of_zero_or_more() {
+    let e = Env::default();
+    let base = new_token(&e);
+    let r = deploy_with_roles(&e, &base, &fee_config(&e, &base, 0, 0));
+    let vault = StrategyVaultContractClient::new(&e, &r.vault);
+    let args: Vec<Val> = (5i128,).into_val(&e);
+    let stranger = Address::generate(&e);
+    for signer in [&r.operator, &r.guardian, &r.recipient, &stranger] {
+        sign_only(&e, signer, &r.vault, "set_deposit_cap", args.clone());
+        assert!(vault.try_set_deposit_cap(&5i128).is_err());
+    }
+    assert_eq!(vault.get_deposit_cap(), TEST_DEPOSIT_CAP);
+
+    let args: Vec<Val> = (-1i128,).into_val(&e);
+    sign_only(&e, &r.admin, &r.vault, "set_deposit_cap", args);
+    let invalid = Err(Ok(VaultError::InvalidConfig));
+    assert_eq!(vault.try_set_deposit_cap(&-1i128), invalid);
+    let args: Vec<Val> = (5i128,).into_val(&e);
+    sign_only(&e, &r.admin, &r.vault, "set_deposit_cap", args);
+    assert_eq!(vault.try_set_deposit_cap(&5i128), Ok(Ok(())));
+    assert_eq!(vault.get_deposit_cap(), 5);
+}
+
+/// The cap counts the assets that enter, the entry fee included.
+#[test]
+fn test_deposit_cap_counts_the_gross_assets() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    set_entry_fee(&vault, 100);
+    vault.set_deposit_cap(&1_000_0000000i128);
+    let full = Err(Ok(VaultError::DepositCapExceeded));
+
+    vault.deposit(&user, &400_0000000i128, &user);
+    // 600.0000001 is over the room, also with its net of 594 after the fee.
+    assert_eq!(vault.try_deposit(&user, &600_0000001i128, &user), full);
+    let shares = vault.preview_deposit(&700_0000000i128);
+    assert_eq!(vault.try_mint(&user, &shares, &user), full);
+    assert_eq!(tc.balance(&vault_addr), 400_0000000);
+
+    vault.deposit(&user, &600_0000000i128, &user);
+    assert_eq!(tc.balance(&vault_addr), 1_000_0000000);
+    assert_eq!(vault.try_deposit(&user, &1i128, &user), full);
+    assert_eq!(vault.try_mint(&user, &1_000i128, &user), full);
+
+    // A mint up to the cap passes.
+    vault.set_deposit_cap(&1_100_0000000i128);
+    let shares = vault.preview_deposit(&100_0000000i128);
+    let assets = vault.mint(&user, &shares, &user);
+    assert!(assets <= 100_0000000, "{assets}");
+    assert_eq!(vault.try_mint(&user, &1_000_000i128, &user), full);
+}
+
+#[test]
+fn test_deposit_cap_counts_a_donation() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    vault.set_deposit_cap(&1_000_0000000i128);
+    sac.mint(&vault_addr, &1_000_0000000i128);
+    let full = Err(Ok(VaultError::DepositCapExceeded));
+    assert_eq!(vault.try_deposit(&user, &1i128, &user), full);
+    sac.mint(&vault_addr, &1i128);
+    assert_eq!(vault.max_deposit(&user), 0);
+    assert_eq!(vault.max_mint(&user), 0);
+}
+
+#[test]
+fn test_deposit_cap_of_zero_closes_deposits_and_keeps_trades_and_exits() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    vault.set_deposit_cap(&0i128);
+    let full = Err(Ok(VaultError::DepositCapExceeded));
+    assert_eq!(vault.try_deposit(&f.user, &1_0000000i128, &f.user), full);
+    assert_eq!(vault.try_mint(&f.user, &1_0000000_000i128, &f.user), full);
+    assert_eq!(vault.max_deposit(&f.user), 0);
+    assert_eq!(vault.max_mint(&f.user), 0);
+
+    assert_eq!(de_risk(&e, &f, 200_0000000, 100_0000000), Ok(()));
+    e.ledger().set_timestamp(100_100);
+    assert_eq!(add_risk(&e, &f, 10_0000000, 20_0000000), Ok(()));
+    vault.withdraw(&f.user, &10_0000000i128, &f.user);
+    vault.redeem(&f.user, &10_0000000_000i128, &f.user);
+    let shares = vault.balance(&f.user) / 2;
+    assert!(!vault.redeem_in_kind(&f.user, &shares, &f.user).is_empty());
+}
+
+#[test]
+fn test_max_deposit_is_the_room_under_the_cap() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    set_entry_fee(&vault, 30);
+    vault.set_deposit_cap(&5_000_0000000i128);
+
+    let room = 5_000_0000000 - vault.total_assets();
+    assert_eq!(vault.max_deposit(&f.user), room);
+    let shares = vault.preview_deposit(&room);
+    assert_eq!(vault.max_mint(&f.user), shares);
+    assert_eq!(vault.deposit(&f.user, &room, &f.user), shares);
+    assert_eq!(vault.max_deposit(&f.user), 0);
+    assert_eq!(vault.max_mint(&f.user), 0);
+    let full = Err(Ok(VaultError::DepositCapExceeded));
+    assert_eq!(vault.try_deposit(&f.user, &1i128, &f.user), full);
+}
+
+#[test]
+fn test_max_deposit_without_an_epoch_and_with_no_cap() {
+    let e = Env::default();
+    let f = setup_strategy_with(&e, false);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    vault.set_deposit_cap(&2_000_0000000i128);
+    vault.deposit(&f.user, &500_0000000i128, &f.user);
+    assert_eq!(vault.max_deposit(&f.user), 1_500_0000000);
+    let shares = vault.preview_deposit(&1_500_0000000i128);
+    assert_eq!(vault.max_mint(&f.user), shares);
+
+    // The room of a cap at the limit is worth more shares than an i128 holds.
+    vault.set_deposit_cap(&i128::MAX);
+    assert_eq!(vault.max_deposit(&f.user), i128::MAX - 500_0000000);
+    assert_eq!(vault.max_mint(&f.user), i128::MAX);
+}
+
+#[test]
+fn test_max_deposit_is_zero_when_deposits_are_closed() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    let open = vault.max_deposit(&f.user);
+    assert!(open > 0);
+
+    vault.pause(&vault.get_admin());
+    assert_eq!(deposit_limits(&vault, &f.user), (0, 0));
+    vault.unpause(&vault.get_admin());
+    assert_eq!(vault.max_deposit(&f.user), open);
+
+    // A stale price, a deviating price, and no history: each is a price error.
+    e.ledger().set_timestamp(100_000 + TEST_STALENESS + 1);
+    assert_eq!(deposit_limits(&vault, &f.user), (0, 0));
+    e.ledger().set_timestamp(100_100);
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    let rsk = symbol_short!("RSK");
+    oracle.set(&rsk, &(3 * PRICE_SCALE), &(2 * PRICE_SCALE), &100_000u64);
+    assert_eq!(deposit_limits(&vault, &f.user), (0, 0));
+    oracle.set(&rsk, &(2 * PRICE_SCALE), &(2 * PRICE_SCALE), &100_000u64);
+    assert_eq!(vault.max_deposit(&f.user), open);
+    oracle.set_older(&rsk, &None);
+    assert_eq!(deposit_limits(&vault, &f.user), (0, 0));
+}
+
+#[test]
+fn test_max_deposit_is_zero_at_or_under_the_floor_and_after_the_stop() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = under_the_floor(&e, &f);
+    assert_eq!(vault.get_epoch().stopped_at, 0);
+    assert_eq!(deposit_limits(&vault, &f.user), (0, 0));
+    vault.record_stop();
+    assert_eq!(deposit_limits(&vault, &f.user), (0, 0));
+
+    // The value recovers over the floor: the recorded stop keeps deposits closed.
+    advance_with_prices(&e, &f, 100_000, 2 * PRICE_SCALE);
+    assert!(vault.share_value_safe() > FLOOR_START);
+    assert_eq!(deposit_limits(&vault, &f.user), (0, 0));
+}
+
+#[test]
+fn test_max_deposit_is_zero_at_the_floor() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = vault_with_both_tokens(&e, &f);
+    // 800 base and 100 safe at 4.0 base: 1200 base, or 300 safe for 1000 shares.
+    advance_with_prices(&e, &f, 100_100, 4 * PRICE_SCALE);
+    assert_eq!(vault.share_value_safe(), FLOOR_START);
+    assert_eq!(deposit_limits(&vault, &f.user), (0, 0));
+    let stopped = Err(Ok(VaultError::StrategyStopped));
+    assert_eq!(vault.try_deposit(&f.user, &1_0000000i128, &f.user), stopped);
+}
+
+// ===========================================================================
+// TTL. Only a call that a role signs extends the instance and the code of the
+// vault, at or under the threshold. A user entry extends at or under its own
+// threshold. The ledger has the archival settings of mainnet.
+// ===========================================================================
+
+/// Archival settings of mainnet, read on 2026-12-09. Each value counts the
+/// current ledger, as the host reads it.
+const MAINNET_MIN_PERSISTENT_ENTRY_TTL: u32 = 2_073_600;
+const MAINNET_MAX_ENTRY_TTL: u32 = 3_110_400;
+
+fn mainnet_env() -> Env {
+    let e = Env::default();
+    e.ledger().with_mut(|ledger| {
+        ledger.min_persistent_entry_ttl = MAINNET_MIN_PERSISTENT_ENTRY_TTL;
+        ledger.max_entry_ttl = MAINNET_MAX_ENTRY_TTL;
+    });
+    e
+}
+
+fn vault_of<'a>(e: &'a Env, f: &StratFix) -> StrategyVaultContractClient<'a> {
+    StrategyVaultContractClient::new(e, &f.vault)
+}
+
+/// The TTL of the instance and of the code of the vault.
+fn vault_ttls(e: &Env, vault: &Address) -> (u32, u32) {
+    let deployer = e.deployer();
+    (
+        deployer.get_contract_instance_ttl(vault),
+        deployer.get_contract_code_ttl(vault),
+    )
+}
+
+fn wait_ledgers(e: &Env, ledgers: u32) {
+    e.ledger()
+        .with_mut(|ledger| ledger.sequence_number += ledgers);
+}
+
+/// Move the ledger until the instance and the code of the vault have the TTL `ttl`.
+fn wait_until_ttl(e: &Env, vault: &Address, ttl: u32) {
+    wait_ledgers(e, e.deployer().get_contract_instance_ttl(vault) - ttl);
+    assert_eq!(vault_ttls(e, vault), (ttl, ttl));
+}
+
+/// The TTL of a persistent entry of the vault.
+fn entry_ttl(e: &Env, f: &StratFix, key: &DataKey) -> u32 {
+    e.as_contract(&f.vault, || e.storage().persistent().get_ttl(key))
+}
+
+/// `call` signed by a role: one ledger over the threshold it extends nothing.
+/// At the threshold it extends the instance and the code to the network
+/// maximum, which is one ledger under the target. `prepare` runs first, on a
+/// new vault.
+fn check_role_call(prepare: impl Fn(&Env, &StratFix), call: impl Fn(&Env, &StratFix)) {
+    for over in [1, 0] {
+        let e = mainnet_env();
+        let f = setup_strategy(&e);
+        prepare(&e, &f);
+        wait_until_ttl(&e, &f.vault, INSTANCE_TTL_THRESHOLD + over);
+        call(&e, &f);
+        let ttl = if over > 0 {
+            INSTANCE_TTL_THRESHOLD + over
+        } else {
+            INSTANCE_TTL_TARGET - 1
+        };
+        assert_eq!(vault_ttls(&e, &f.vault), (ttl, ttl));
+    }
+}
+
+#[test]
+fn test_ttl_pairs_fit_the_network() {
+    assert_eq!(INSTANCE_TTL_TARGET, MAINNET_MAX_ENTRY_TTL);
+    assert_eq!(USER_TTL_TARGET, MAINNET_MAX_ENTRY_TTL);
+    const { assert!(INSTANCE_TTL_THRESHOLD < MAINNET_MIN_PERSISTENT_ENTRY_TTL) };
+    const { assert!(USER_TTL_THRESHOLD < MAINNET_MIN_PERSISTENT_ENTRY_TTL) };
+}
+
+#[test]
+fn test_mainnet_ttl_a_new_vault_keeps_the_ttl_of_the_network() {
+    let e = mainnet_env();
+    let f = setup_strategy(&e);
+    let network = MAINNET_MIN_PERSISTENT_ENTRY_TTL - 1;
+    assert_eq!(vault_ttls(&e, &f.vault), (network, network));
+}
+
+#[test]
+fn test_mainnet_ttl_operator_trade_extends_at_the_threshold() {
+    check_role_call(
+        |_, _| {},
+        |e, f| assert_eq!(de_risk(e, f, 10_0000000, 5_0000000), Ok(())),
+    );
+}
+
+#[test]
+fn test_mainnet_ttl_guardian_calls_extend_at_the_threshold() {
+    let guardian = |e: &Env, f: &StratFix| vault_of(e, f).set_guardian(&Address::generate(e));
+    check_role_call(guardian, |e, f| {
+        vault_of(e, f).pause(&vault_of(e, f).get_guardian())
+    });
+    let paused = |e: &Env, f: &StratFix| {
+        guardian(e, f);
+        vault_of(e, f).pause(&vault_of(e, f).get_guardian());
+    };
+    check_role_call(paused, |e, f| {
+        vault_of(e, f).unpause(&vault_of(e, f).get_guardian())
+    });
+}
+
+#[test]
+fn test_mainnet_ttl_admin_calls_extend_at_the_threshold() {
+    let none = |_: &Env, _: &StratFix| {};
+    check_role_call(none, |e, f| {
+        vault_of(e, f).set_config(&vault_of(e, f).get_config())
+    });
+    check_role_call(none, |e, f| vault_of(e, f).set_operator(&f.op));
+    check_role_call(none, |e, f| {
+        vault_of(e, f).set_guardian(&Address::generate(e))
+    });
+    check_role_call(none, |e, f| {
+        vault_of(e, f).set_fee_recipient(&Address::generate(e))
+    });
+    check_role_call(none, |e, f| vault_of(e, f).set_deposit_cap(&1i128));
+    check_role_call(none, |e, f| {
+        vault_of(e, f).propose_admin(&Address::generate(e))
+    });
+    let proposed = |e: &Env, f: &StratFix| vault_of(e, f).propose_admin(&Address::generate(e));
+    check_role_call(proposed, |e, f| vault_of(e, f).accept_admin());
+    let stopped = |e: &Env, f: &StratFix| {
+        let oracle = MockReflectorClient::new(e, &f.oracle);
+        oracle.set(
+            &symbol_short!("RSK"),
+            &(5 * PRICE_SCALE),
+            &(5 * PRICE_SCALE),
+            &100_000u64,
+        );
+        vault_of(e, f).record_stop();
+    };
+    check_role_call(stopped, |e, f| {
+        vault_of(e, f).start_epoch();
+    });
+    check_role_call(none, |e, f| vault_of(e, f).lock_code());
+}
+
+/// After `upgrade` the vault runs a new code entry, so only the instance is
+/// checked here.
+#[test]
+fn test_mainnet_ttl_upgrade_extends_the_instance_at_the_threshold() {
+    for over in [1, 0] {
+        let e = mainnet_env();
+        let f = setup_strategy(&e);
+        let new_code = e.upload(UpgradeTarget);
+        wait_until_ttl(&e, &f.vault, INSTANCE_TTL_THRESHOLD + over);
+        vault_of(&e, &f).upgrade(&new_code);
+        let ttl = if over > 0 {
+            INSTANCE_TTL_THRESHOLD + over
+        } else {
+            INSTANCE_TTL_TARGET - 1
+        };
+        assert_eq!(e.deployer().get_contract_instance_ttl(&f.vault), ttl);
+    }
+}
+
+/// At the threshold, no call that a user signs and no view extends the
+/// instance or the code: the user would pay the rent of the code.
+#[test]
+fn test_mainnet_ttl_user_calls_and_views_do_not_extend() {
+    let e = mainnet_env();
+    let f = setup_strategy(&e);
+    let vault = vault_of(&e, &f);
+    let other = Address::generate(&e);
+    let at = INSTANCE_TTL_THRESHOLD;
+    wait_until_ttl(&e, &f.vault, at);
+    let same = || assert_eq!(vault_ttls(&e, &f.vault), (at, at));
+    let expiration = e.ledger().sequence() + 1_000;
+
+    vault.deposit(&f.user, &10_0000000i128, &f.user);
+    same();
+    vault.mint(&f.user, &10_0000000_000i128, &f.user);
+    same();
+    vault.withdraw(&f.user, &1_0000000i128, &f.user);
+    same();
+    vault.redeem(&f.user, &1_0000000_000i128, &f.user);
+    same();
+    vault.redeem_in_kind(&f.user, &1_0000000_000i128, &f.user);
+    same();
+    vault.transfer(&f.user, &other, &1_000i128);
+    same();
+    vault.approve(&f.user, &other, &5_000i128, &expiration);
+    same();
+    vault.transfer_from(&other, &f.user, &other, &1_000i128);
+    same();
+    vault.burn(&f.user, &1_000i128);
+    same();
+    vault.burn_from(&other, &f.user, &1_000i128);
+    same();
+    vault.collect_fees();
+    same();
+
+    vault.balance(&f.user);
+    vault.total_supply();
+    vault.name();
+    vault.symbol();
+    vault.decimals();
+    vault.allowance(&f.user, &other);
+    vault.asset();
+    vault.total_assets();
+    vault.convert_to_shares(&1_0000000i128);
+    vault.convert_to_assets(&1_0000000_000i128);
+    vault.max_deposit(&f.user);
+    vault.max_mint(&f.user);
+    vault.max_withdraw(&f.user);
+    vault.max_redeem(&f.user);
+    vault.preview_deposit(&1_0000000i128);
+    vault.preview_withdraw(&1_0000000i128);
+    vault.preview_redeem(&1_0000000_000i128);
+    vault.preview_mint(&1_0000000_000i128);
+    vault.get_nonce();
+    vault.paused();
+    vault.get_guardian();
+    vault.code_locked();
+    vault.get_epoch();
+    vault.share_value_safe();
+    vault.strategy_stopped();
+    vault.de_risk_state();
+    vault.get_config();
+    vault.get_operator();
+    vault.get_admin();
+    vault.get_pending_admin();
+    vault.safe_price(&f.risky);
+    vault.get_fee_recipient();
+    vault.get_high_water_mark();
+    vault.get_deposit_cap();
+    same();
+
+    // Anyone records the stop.
+    let oracle = MockReflectorClient::new(&e, &f.oracle);
+    oracle.set(
+        &symbol_short!("RSK"),
+        &(5 * PRICE_SCALE),
+        &(5 * PRICE_SCALE),
+        &100_000u64,
+    );
+    assert_eq!(vault.record_stop(), 100_000);
+    same();
+}
+
+/// A balance entry and an allowance entry extend only at or under their
+/// threshold, in a call that reads or writes them.
+#[test]
+fn test_mainnet_ttl_user_entries_extend_only_at_or_under_their_threshold() {
+    let e = mainnet_env();
+    let f = setup_strategy(&e);
+    let vault = vault_of(&e, &f);
+    let spender = Address::generate(&e);
+    vault.approve(&f.user, &spender, &1_000_000i128, &3_000_000u32);
+    let balance = DataKey::Balance(f.user.clone());
+    let allowance = DataKey::Allowance(f.user.clone(), spender.clone());
+    let network = MAINNET_MIN_PERSISTENT_ENTRY_TTL - 1;
+    assert_eq!(entry_ttl(&e, &f, &balance), network);
+    assert_eq!(entry_ttl(&e, &f, &allowance), network);
+
+    wait_ledgers(&e, network - USER_TTL_THRESHOLD - 1);
+    vault.transfer_from(&spender, &f.user, &spender, &1i128);
+    assert_eq!(entry_ttl(&e, &f, &balance), USER_TTL_THRESHOLD + 1);
+    assert_eq!(entry_ttl(&e, &f, &allowance), USER_TTL_THRESHOLD + 1);
+
+    wait_ledgers(&e, 1);
+    vault.transfer_from(&spender, &f.user, &spender, &1i128);
+    assert_eq!(entry_ttl(&e, &f, &balance), USER_TTL_TARGET - 1);
+    assert_eq!(entry_ttl(&e, &f, &allowance), USER_TTL_TARGET - 1);
+    // The entry of the receiver is one ledger old: it got the TTL of the network.
+    let received = DataKey::Balance(spender.clone());
+    assert_eq!(entry_ttl(&e, &f, &received), network - 1);
+    // The instance and the code did not move.
+    assert_eq!(
+        vault_ttls(&e, &f.vault),
+        (USER_TTL_THRESHOLD, USER_TTL_THRESHOLD)
+    );
+}
+
+/// A view that reads a balance extends the entry at its threshold, and not the
+/// instance or the code.
+#[test]
+fn test_mainnet_ttl_a_read_extends_the_user_entry_at_the_threshold() {
+    let e = mainnet_env();
+    let f = setup_strategy(&e);
+    let vault = vault_of(&e, &f);
+    let balance = DataKey::Balance(f.user.clone());
+    let network = MAINNET_MIN_PERSISTENT_ENTRY_TTL - 1;
+    wait_ledgers(&e, network - USER_TTL_THRESHOLD - 1);
+    vault.balance(&f.user);
+    assert_eq!(entry_ttl(&e, &f, &balance), USER_TTL_THRESHOLD + 1);
+    wait_ledgers(&e, 1);
+    vault.balance(&f.user);
+    assert_eq!(entry_ttl(&e, &f, &balance), USER_TTL_TARGET - 1);
+    let instance = INSTANCE_TTL_THRESHOLD;
+    assert_eq!(vault_ttls(&e, &f.vault), (instance, instance));
+}
+
+/// On a ledger whose new entries live under the threshold, the constructor
+/// extends the instance and the code to the target.
+#[test]
+fn test_constructor_extends_a_new_vault_under_the_threshold() {
+    let e = Env::default();
+    assert!(e.ledger().get().min_persistent_entry_ttl < INSTANCE_TTL_THRESHOLD);
+    let f = setup_strategy_with(&e, false);
+    let target = INSTANCE_TTL_TARGET;
+    assert_eq!(vault_ttls(&e, &f.vault), (target, target));
 }

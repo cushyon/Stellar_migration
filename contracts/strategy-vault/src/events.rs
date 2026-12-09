@@ -10,7 +10,9 @@
 //!
 //! Events are emitted once per logical operation at the public-entrypoint
 //! level. Internal helpers (`mint_shares`, `burn_shares`, `transfer_asset_*`)
-//! never emit, so a single deposit/withdraw/strategy never double-counts.
+//! never emit a share or token event, so a single deposit/withdraw/strategy
+//! never double-counts. `burn_shares` emits `epoch` with kind `end` when it
+//! burns the last share.
 
 use soroban_sdk::{contractevent, Address, BytesN, Env, Symbol};
 
@@ -132,7 +134,9 @@ pub struct AdminProposed {
 /// `epoch` - topics `[epoch, kind]`, data `[value, initial, hwm, floor, stopped_at]`.
 /// `kind` is `start`, `stop` or `end`. The first four are share values in the
 /// safe asset, scaled by 10^14. `stopped_at` is the ledger time of the stop,
-/// or 0 when the epoch is not stopped.
+/// or 0 when the epoch is not stopped. `value` is the share value that the call
+/// sees: the start value, or the value at the stop. At the end no share is
+/// left, so `value` is 0 and the other fields are those of the epoch that ends.
 #[contractevent(topics = ["epoch"], data_format = "vec")]
 pub struct EpochChanged {
     #[topic]
@@ -142,6 +146,17 @@ pub struct EpochChanged {
     pub hwm: i128,
     pub floor: i128,
     pub stopped_at: u64,
+}
+
+/// `deposit_cap` - topics `[deposit_cap, admin]`, data `[previous, new]`: the
+/// cap on the total assets in base units. `previous` is void when the
+/// constructor sets the cap.
+#[contractevent(topics = ["deposit_cap"], data_format = "vec")]
+pub struct DepositCapSet {
+    #[topic]
+    pub admin: Address,
+    pub previous: Option<i128>,
+    pub new: i128,
 }
 
 /// `upgraded` - topics `[upgraded, admin]`, data `new_wasm_hash`: the hash of
@@ -287,6 +302,15 @@ pub fn epoch(e: &Env, kind: &str, value: i128, state: &EpochState, stopped_at: u
         hwm: state.hwm,
         floor: state.floor,
         stopped_at,
+    }
+    .publish(e);
+}
+
+pub fn deposit_cap(e: &Env, admin: &Address, previous: Option<i128>, new: i128) {
+    DepositCapSet {
+        admin: admin.clone(),
+        previous,
+        new,
     }
     .publish(e);
 }

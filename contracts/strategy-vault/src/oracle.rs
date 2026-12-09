@@ -196,9 +196,10 @@ fn read_leg(
         .get(asset.clone())
         .ok_or(VaultError::PriceUnavailable)?;
     let feed = Asset::Other(symbol);
-    let last = client
-        .lastprice(&feed)
-        .ok_or(VaultError::PriceUnavailable)?;
+    // A call that fails or an answer that the vault cannot read is no price.
+    let Ok(Ok(Some(last))) = client.try_lastprice(&feed) else {
+        return Err(VaultError::PriceUnavailable);
+    };
     if age(e.ledger().timestamp(), last.timestamp)? > cfg.staleness {
         return Err(VaultError::OracleStale);
     }
@@ -226,12 +227,16 @@ fn reference(
     last: &PriceData,
     deviation_bps: u32,
 ) -> Result<Reference, VaultError> {
-    let Some(records) = client.prices(feed, &DEVIATION_RECORDS) else {
+    // A call that fails or an answer that the vault cannot read is no history.
+    let Ok(Ok(Some(records))) = client.try_prices(feed, &DEVIATION_RECORDS) else {
         return Ok(Reference::Missing);
     };
     let mut sum: i128 = 0;
     let mut count: u32 = 0;
-    for record in records.iter() {
+    for record in records.try_iter() {
+        let Ok(record) = record else {
+            return Ok(Reference::Missing);
+        };
         if record.price > 0
             && record.timestamp < last.timestamp
             && last.timestamp - record.timestamp <= REFERENCE_MAX_AGE_SECS
