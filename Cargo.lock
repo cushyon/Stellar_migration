@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "aquarius-adapter"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "soroban-sdk",
 ]
@@ -1495,7 +1495,7 @@ dependencies = [
 
 [[package]]
 name = "soroswap-adapter"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "soroban-sdk",
 ]
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "strategy-vault"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "soroban-sdk",
  "stellar-contract-utils",
