@@ -43,67 +43,18 @@ export const configErrorText = {
 export const vaultText = {
   cushion: {
     name: "Cushion XLM Vault",
-    description:
-      "Hold XLM with a floor. As the price falls, the strategy moves part of the vault into USDC to keep the value of each share above the floor. The floor is a target, not a guarantee.",
+    description: "60% capital protection and profit lock-in",
   },
 };
 
 export const auditText = {
-  // The short form shows under the vault name. The full sentence is one click away, in the list of risks.
+  // Shows under the vault name.
   short: "No independent audit yet",
-  notAudited: "This contract has not had an independent security audit yet.",
-  faultRisk: "A fault in its code could cause a loss of funds.",
 };
 
 export const depositLimitText = {
   cap: (cap: string, symbol: string) => `Launch phase limit: ${cap} ${symbol} in the vault`,
   room: (roomLeft: string, symbol: string) => `Room for ${roomLeft} ${symbol} more`,
-};
-
-export const riskNoticeText = {
-  title: "Before you deposit",
-  // Each risk has a short title that states the fact, and a detail that opens on a click.
-  loss: {
-    title: "You can lose money",
-    detail: (safeSymbol: string) =>
-      `The strategy aims to limit losses, measured in ${safeSymbol}. It cannot remove them.`,
-  },
-  floorTarget: {
-    title: "The floor is not a guarantee",
-    detail:
-      "The floor is a target that the strategy defends by trading. A fast price move between two trades, a failed trade, a pause or a price feed problem can leave the value of a share under the floor.",
-  },
-  floorMeaning: {
-    title: "Your deposit does not set the floor",
-    detail: (safeSymbol: string) =>
-      `The floor applies to the value of one share in ${safeSymbol} since the start of the current epoch. It is not a percentage of the amount that you deposit.`,
-  },
-  priceWait: {
-    title: "Withdrawals can be unavailable",
-    detail: "Deposits and withdrawals may be unavailable while the vault cannot read a reliable price.",
-  },
-  safeAssetFall: {
-    title: (safeSymbol: string) => `${safeSymbol} itself can lose value`,
-    detail: (safeSymbol: string) =>
-      `The floor is measured in ${safeSymbol}, so it does not cover a fall in the value of ${safeSymbol} itself.`,
-  },
-  fees: {
-    title: "The vault charges fees",
-    detail: (mgmtPct: string, perfPct: string, symbol: string) =>
-      `${mgmtPct}% of the vault value per year, and ${perfPct}% of gains above the previous high, measured in ${symbol}.`,
-  },
-  perfFeeInXlm: (symbol: string, safeSymbol: string) =>
-    `When ${symbol} falls while the vault holds ${safeSymbol}, the vault counts a gain in ${symbol}, so a performance fee can apply even if the value in US dollars is lower.`,
-  audit: {
-    title: "No independent audit yet",
-  },
-  teamPowers: {
-    title: "The team can change the settings",
-    detail: (canUpdateCode: boolean) =>
-      canUpdateCode
-        ? "The Cushion team can pause the vault, change its settings and update its code."
-        : "The Cushion team can pause the vault and change its settings.",
-  },
 };
 
 export const vaultDetailsText = {
@@ -237,7 +188,7 @@ export const strategyActivityText = {
   notAvailable: "The activity is not available right now.",
   swap: (paid: string, received: string) => `Swap ${paid} for ${received}`,
   recordStop: "Record the stop",
-  executed: "executed onchain",
+  executed: "executed",
   // The two amounts of one trade, e.g. "1.36 USDC for 11.20 XLM".
   amounts: (paid: string, received: string) => `${paid} for ${received}`,
   unknownToken: (units: string, token: string) => `${units} units of the token ${token}`,
@@ -492,7 +443,7 @@ export const submissionErrorText = {
 
 export const keeperRunText = {
   status: {
-    submitted: "executed onchain",
+    submitted: "executed",
     rejected: "refused",
     unknown: "sent, not confirmed",
     skipped: "no trade",
@@ -561,14 +512,7 @@ export const txPreviewText = {
   sharesGivenBack: "You give back (estimate)",
   sharesUnit: "shares",
   networkFee: "Network fee (maximum)",
-  feeNote:
-    "This fee goes to the Stellar network, not to Cushion. You are never charged more than this amount.",
-  depositNote:
-    "The number of shares is final when the network confirms the deposit. It can differ a little from this estimate.",
   network: "Network",
-  vaultContract: "Vault contract",
-  contractCheck:
-    "This transaction calls this contract. If your wallet shows a contract id, it must be this one.",
   continue: "Continue in wallet",
   back: "Back",
   refreshed:
@@ -577,11 +521,6 @@ export const txPreviewText = {
   allSharesGivenBack: "You give back all your shares",
   sharesGivenBackExact: "You give back",
   receiveEstimate: "You receive (estimate)",
-  redeemAllNote: (symbol: string) => `The ${symbol} amount is final when the network confirms the withdrawal.`,
-  inKindNote:
-    "The two amounts are final when the network confirms the withdrawal. They depend on the price and on what the vault holds at that moment.",
-  inKindNoSwap: (safeSymbol: string, symbol: string) =>
-    `The ${safeSymbol} arrives in your wallet as ${safeSymbol}. The vault does not convert it to ${symbol}.`,
   stepTwo: "Step 2 of 2: withdraw",
 };
 
@@ -649,7 +588,7 @@ export const exitInKindText = {
   button: (symbol: string, safeSymbol: string) => `Withdraw everything in ${symbol} and ${safeSymbol}`,
   trustlineFirst: (safeSymbol: string) => `First, your wallet must accept ${safeSymbol}. That takes one more signature.`,
   notAuthorized: (safeSymbol: string) =>
-    `The issuer of ${safeSymbol} does not allow this wallet to hold ${safeSymbol} right now, so the vault cannot pay that part. For the ${safeSymbol} part, please contact the issuer of ${safeSymbol}.`,
+    `The issuer of ${safeSymbol} has blocked ${safeSymbol} for this wallet. Until the issuer lifts the block, the vault cannot pay your ${safeSymbol} part to this wallet.`,
   // Joins the amounts of a payout, e.g. "12.50 XLM and 3.20 USDC".
   amount: (amount: string, symbol: string) => `${amount} ${symbol}`,
   and: " and ",

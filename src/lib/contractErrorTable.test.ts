@@ -190,6 +190,14 @@ describe("submissionRefusalText", () => {
 });
 
 describe("keeperRunResult", () => {
+  it("gives a text to each status of the keeper, and never the word of the service", () => {
+    expect(keeperRunResult("dry_run", null)).toBe("test run, nothing sent");
+    expect(keeperRunResult("not_sent", null)).toBe("not sent, the network was busy");
+    expect(keeperRunResult("expired", null)).toBe("expired before the network applied it");
+    expect(keeperRunResult("held_for_review", null)).toBe("result not known");
+    expect(keeperRunResult("constructor", null)).toBe("result not known");
+  });
+
   it("gives the label of a vault code that no other contract uses", () => {
     expect(keeperRunResult("rejected", 23)).toBe("refused: too soon after the last trade");
     expect(keeperRunResult("rejected", 1000)).toBe("refused: vault is paused");
@@ -212,9 +220,8 @@ describe("keeperRunResult", () => {
     expect(keeperRunResult("rejected", 10, "asset")).toBe("refused: not enough balance for the trade");
   });
 
-  it("gives the status alone with no code, and prints an unknown status as it is", () => {
-    expect(keeperRunResult("submitted", null)).toBe("executed onchain");
+  it("gives the status alone with no code", () => {
+    expect(keeperRunResult("submitted", null)).toBe("executed");
     expect(keeperRunResult("unknown", null)).toBe("sent, not confirmed");
-    expect(keeperRunResult("dry_run", null)).toBe("dry_run");
   });
 });

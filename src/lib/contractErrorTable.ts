@@ -19,7 +19,8 @@ type CustomerError =
   | "floorReached"
   | "depositCap"
   | "paused"
-  | "balance";
+  | "balance"
+  | "trustline";
 
 export interface ErrorRow {
   origin: ErrorOrigin;
@@ -97,7 +98,7 @@ export const CONTRACT_ERRORS: readonly ErrorRow[] = [
     [10, "BalanceError", "balance"],
     [11, "BalanceDeauthorizedError"],
     [12, "OverflowError"],
-    [13, "TrustlineMissingError"],
+    [13, "TrustlineMissingError", "trustline"],
     [14, "InsufficientAccountReserve"],
     [15, "TooManyAccountSubentries"],
   ]),
@@ -131,12 +132,22 @@ export interface KnownContracts {
   /** The Stellar asset contract of the base asset (native XLM). */
   baseAsset: string;
   baseSymbol: string;
+  /** The contract of the safe asset, which an exit in kind pays. */
+  safeAsset?: string;
+  safeSymbol?: string;
 }
 
 export function errorOrigin(contractId: string | null, known: KnownContracts): ErrorOrigin | null {
   if (contractId === known.vault) return "vault";
   if (contractId === known.baseAsset) return "asset";
+  if (known.safeAsset && contractId === known.safeAsset) return "asset";
   return null;
+}
+
+/** The symbol of the asset contract that raised an error. */
+function assetSymbol(contractId: string | null, known: KnownContracts): string | null {
+  if (known.safeAsset && contractId === known.safeAsset) return known.safeSymbol ?? null;
+  return known.baseSymbol;
 }
 
 function originName(origin: ErrorOrigin, assetSymbol: string | null): string {
@@ -158,7 +169,7 @@ export function errorReason(error: RaisedError, known: KnownContracts): string {
   if (error.kind === "host") return errorOriginText.reason(error.type, error.code);
   const origin = errorOrigin(error.contractId, known);
   const name = origin
-    ? originName(origin, known.baseSymbol)
+    ? originName(origin, assetSymbol(error.contractId, known))
     : errorOriginText.contract(error.contractId ? shortAddress(error.contractId) : null);
   return errorOriginText.reason(name, error.code);
 }
@@ -172,8 +183,11 @@ export interface ErrorTextContext {
   roomLeft?: string | null;
 }
 
+/** Which asset contract raised the error, for the texts that name the asset. */
+type RaisingAsset = { side: "base" | "safe" | "other"; symbol: string | null };
+
 /** The customer text of a row, or null when the text does not fit the action. */
-function customerText(key: CustomerError, context: ErrorTextContext): string | null {
+function customerText(key: CustomerError, context: ErrorTextContext, asset: RaisingAsset): string | null {
   const deposit = context.action === "deposit";
   switch (key) {
     case "invalidAmount":
@@ -191,9 +205,12 @@ function customerText(key: CustomerError, context: ErrorTextContext): string | n
     case "paused":
       return deposit ? contractErrorText.paused : null;
     case "balance":
+      if (asset.side !== "base") return null;
       return deposit
         ? contractErrorText.walletShortOfXlm
         : contractErrorText.vaultShortOfXlm(context.available ?? null, context.symbol);
+    case "trustline":
+      return asset.side === "safe" && asset.symbol ? contractErrorText.trustlineMissing(asset.symbol) : null;
   }
 }
 
@@ -210,7 +227,13 @@ export function vaultCallErrorText(
   if (error?.kind === "contract") {
     const origin = errorOrigin(error.contractId, known);
     const row = origin ? findErrorRow(origin, error.code) : undefined;
-    const text = row?.customer ? customerText(row.customer, context) : null;
+    const asset: RaisingAsset =
+      error.contractId === known.baseAsset
+        ? { side: "base", symbol: known.baseSymbol }
+        : known.safeAsset && error.contractId === known.safeAsset
+          ? { side: "safe", symbol: known.safeSymbol ?? null }
+          : { side: "other", symbol: null };
+    const text = row?.customer ? customerText(row.customer, context, asset) : null;
     if (text) return stage === "ledger" ? `${text} ${contractErrorText.feeCharged}` : text;
   }
   const reason = error ? errorReason(error, known) : null;
@@ -253,7 +276,9 @@ export function keeperRunResult(
   errorCode: number | null,
   origin: ErrorOrigin | null = null
 ): string {
-  const statusText = keeperRunText.status[status] ?? status;
+  const statusText = Object.hasOwn(keeperRunText.status, status)
+    ? keeperRunText.status[status]
+    : keeperRunText.otherStatus;
   if (errorCode == null) return statusText;
   const row = origin ? findErrorRow(origin, errorCode) : uniqueErrorRow(errorCode);
   if (row && (row.origin === "soroswap" || row.origin === "aquarius") && status === "rejected") {
