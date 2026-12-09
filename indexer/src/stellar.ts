@@ -91,14 +91,6 @@ export async function reflectorPrices(
     .sort((a, b) => a.ts - b.ts);
 }
 
-/// Decode an RPC event topic/value, which may arrive as a base64 XDR string or
-/// an already-parsed ScVal, into a native JS value.
-export function toNative(v: unknown): unknown {
-  if (v == null) return null;
-  if (typeof v === "string") return scValToNative(xdr.ScVal.fromXDR(v, "base64"));
-  return scValToNative(v as xdr.ScVal);
-}
-
 /// Error code of a contract revert, for example `Error(Contract, #26)` -> 26.
 export function contractErrorCode(message: string): number | null {
   const match = /Error\(Contract, #(\d+)\)/.exec(message);

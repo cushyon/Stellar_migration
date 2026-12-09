@@ -1,4 +1,13 @@
-import { toNative } from "./stellar.js";
+import { scValToNative, xdr } from "@stellar/stellar-sdk";
+
+/// Decode an RPC event topic/value, which may arrive as a base64 XDR string or
+/// an already-parsed ScVal, into a native JS value. It is here, and not in
+/// `stellar.ts`, so that this file loads with no environment.
+export function toNative(v: unknown): unknown {
+  if (v == null) return null;
+  if (typeof v === "string") return scValToNative(xdr.ScVal.fromXDR(v, "base64"));
+  return scValToNative(v as xdr.ScVal);
+}
 
 export interface DecodedEvent {
   id: string;
