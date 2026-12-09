@@ -1,13 +1,16 @@
 import { readFileSync } from "node:fs";
-import { Address, nativeToScVal, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
+import { Address, Asset, nativeToScVal, rpc, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   checkVaultIdentity,
+  classicAssetOf,
   decodeConfig,
   decodeEpoch,
+  decodePayouts,
   forgetMissingViews,
   isPriceFeedFailure,
-  knownVaultIdentityProblem,
+  quoteExitInKind,
+  readSafeAsset,
   readVaultGovernance,
   readVaultSnapshot,
   readView,
@@ -70,6 +73,7 @@ function v3Answers(shares = 998_123_723): Record<string, Answer> {
     [`${VAULT}.get_config`]: recorded("get_config"),
     [`${XLM}.balance`]: value(i128(711_801_756)),
     [`${VAULT}.get_deposit_cap`]: refusal("missingFunction"),
+    [`${VAULT}.share_value_safe`]: value(i128(9_200_000_000_000)),
     [`${VAULT}.balance`]: value(i128(shares)),
     [`${VAULT}.max_deposit`]: value(i128(5_000_000_000)),
     [`${VAULT}.max_withdraw`]: value(i128(996_662)),
@@ -222,6 +226,7 @@ describe("readVaultSnapshot", () => {
     expect(snapshot.state.epoch.ok && snapshot.state.epoch.value.active).toBe(true);
     expect(snapshot.state.config.ok && snapshot.state.config.value.floorBps).toBe(6000);
     expect(snapshot.state.depositCap).toEqual({ ok: false, failure: { kind: "missing" } });
+    expect(snapshot.state.shareValueSafe).toEqual({ ok: true, value: BigInt(9_200_000_000_000) });
 
     expect(snapshot.position).toEqual({
       owner: OWNER,
@@ -231,11 +236,11 @@ describe("readVaultSnapshot", () => {
       maxWithdraw: { ok: true, value: BigInt(996_662) },
       maxRedeem: { ok: true, value: BigInt(998_123_723) },
     });
-    expect(calls).toHaveLength(13);
+    expect(calls).toHaveLength(14);
 
     // The next batch does not ask for the v4 view that the vault does not have.
     await readVaultSnapshot(VAULT, OWNER, simulate);
-    expect(calls).toHaveLength(25);
+    expect(calls).toHaveLength(27);
   });
 
   it("asks for the balance with the address of the owner, and for the value with the shares", async () => {
@@ -257,7 +262,7 @@ describe("readVaultSnapshot", () => {
     const snapshot = await readVaultSnapshot(VAULT, null, simulate);
     expect(snapshot.position).toBeNull();
     expect(snapshot.state.totalAssets.ok).toBe(true);
-    expect(calls).toHaveLength(8);
+    expect(calls).toHaveLength(9);
   });
 
   it("gives a value of 0 for 0 shares without a call", async () => {
@@ -367,7 +372,7 @@ describe("vault identity", () => {
     expect(vaultIdentityProblem(noAnswer, read(10), expected)).toBeNull();
   });
 
-  it("checks a vault one time and keeps the problem", async () => {
+  it("checks a vault one time and keeps the answer", async () => {
     const good = fakeRpc({
       [`${VAULT}.asset`]: value(new Address(XLM).toScVal()),
       [`${VAULT}.decimals`]: value(nativeToScVal(10, { type: "u32" })),
@@ -375,7 +380,6 @@ describe("vault identity", () => {
     expect(await checkVaultIdentity(VAULT, expected, good.simulate)).toBeNull();
     expect(await checkVaultIdentity(VAULT, expected, good.simulate)).toBeNull();
     expect(good.calls).toHaveLength(2);
-    expect(knownVaultIdentityProblem(VAULT)).toBeNull();
 
     const other = "CB3TLW74NBIOT3BUWOZ3TUM6RFDF6A4GVIRUQRQZABG5KPOUL4JJOV2F";
     const bad = fakeRpc({
@@ -383,6 +387,78 @@ describe("vault identity", () => {
       [`${other}.decimals`]: value(nativeToScVal(7, { type: "u32" })),
     });
     expect(await checkVaultIdentity(other, expected, bad.simulate)).toContain("7 share decimals");
-    expect(knownVaultIdentityProblem(other)).toContain("7 share decimals");
+    expect(await checkVaultIdentity(other, expected, bad.simulate)).toContain("7 share decimals");
+    expect(bad.calls).toHaveLength(2);
+  });
+});
+
+describe("the safe asset and the exit in kind", () => {
+  const PASSPHRASE = "Test SDF Network ; September 2015";
+  // Circle USDC on testnet, and its asset contract (read on 2026-12-09).
+  const ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+  const CLASSIC_USDC = "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA";
+  // The USDC token of the testnet vault v3: a contract token with no classic form.
+  const TOKEN_USDC = "CB3TLW74NBIOT3BUWOZ3TUM6RFDF6A4GVIRUQRQZABG5KPOUL4JJOV2F";
+
+  it("finds the classic asset only when the name gives back the same contract", () => {
+    expect(new Asset("USDC", ISSUER).contractId(PASSPHRASE)).toBe(CLASSIC_USDC);
+    expect(classicAssetOf(`USDC:${ISSUER}`, CLASSIC_USDC, PASSPHRASE)).toEqual({ code: "USDC", issuer: ISSUER });
+    // A token can choose any name: the same name on another contract is not that asset.
+    expect(classicAssetOf(`USDC:${ISSUER}`, TOKEN_USDC, PASSPHRASE)).toBeNull();
+    expect(classicAssetOf("USDCoin", TOKEN_USDC, PASSPHRASE)).toBeNull();
+    expect(classicAssetOf("native", XLM, PASSPHRASE)).toBeNull();
+  });
+
+  it("reads the symbol, the decimals and the classic form of the safe asset", async () => {
+    const { simulate } = fakeRpc({
+      [`${CLASSIC_USDC}.name`]: value(nativeToScVal(`USDC:${ISSUER}`)),
+      [`${CLASSIC_USDC}.symbol`]: value(nativeToScVal("USDC")),
+      [`${CLASSIC_USDC}.decimals`]: value(nativeToScVal(7, { type: "u32" })),
+    });
+    const read = await readSafeAsset(CLASSIC_USDC, simulate);
+    expect(read).toEqual({
+      ok: true,
+      value: { contractId: CLASSIC_USDC, symbol: "USDC", decimals: 7, classic: { code: "USDC", issuer: ISSUER } },
+    });
+  });
+
+  it("asks again after a failed read", async () => {
+    const down = fakeRpc({ [`${TOKEN_USDC}.name`]: new Error("down"), [`${TOKEN_USDC}.symbol`]: new Error("down"), [`${TOKEN_USDC}.decimals`]: new Error("down") });
+    expect((await readSafeAsset(TOKEN_USDC, down.simulate)).ok).toBe(false);
+    const up = fakeRpc({
+      [`${TOKEN_USDC}.name`]: value(nativeToScVal("USDCoin")),
+      [`${TOKEN_USDC}.symbol`]: value(nativeToScVal("USDC")),
+      [`${TOKEN_USDC}.decimals`]: value(nativeToScVal(7, { type: "u32" })),
+    });
+    const read = await readSafeAsset(TOKEN_USDC, up.simulate);
+    expect(read).toMatchObject({ ok: true, value: { symbol: "USDC", classic: null } });
+  });
+
+  it("decodes the payout pairs and refuses another shape", () => {
+    expect(decodePayouts([[XLM, BigInt(5)], [TOKEN_USDC, BigInt(7)]])).toEqual([
+      { asset: XLM, amount: BigInt(5) },
+      { asset: TOKEN_USDC, amount: BigInt(7) },
+    ]);
+    expect(decodePayouts([])).toEqual([]);
+    expect(decodePayouts([[XLM]])).toBeUndefined();
+    expect(decodePayouts(BigInt(5))).toBeUndefined();
+  });
+
+  it("quotes the exit in kind, and reports the refusal of vault v3 before the stop", async () => {
+    const pays = xdr.ScVal.scvVec([
+      xdr.ScVal.scvVec([new Address(XLM).toScVal(), i128(766_711_672)]),
+      xdr.ScVal.scvVec([new Address(TOKEN_USDC).toScVal(), i128(12_000)]),
+    ]);
+    const v4 = fakeRpc({ [`${VAULT}.redeem_in_kind`]: value(pays) });
+    expect(await quoteExitInKind(VAULT, OWNER, BigInt(998_123_723), OWNER, v4.simulate)).toEqual({
+      ok: true,
+      value: [
+        { asset: XLM, amount: BigInt(766_711_672) },
+        { asset: TOKEN_USDC, amount: BigInt(12_000) },
+      ],
+    });
+    const v3 = fakeRpc({ [`${VAULT}.redeem_in_kind`]: refusal("redeemInKindNotStopped") });
+    const read = await quoteExitInKind(VAULT, OWNER, BigInt(998_123_723), OWNER, v3.simulate);
+    expect(read).toMatchObject({ ok: false, failure: { kind: "refused" } });
   });
 });

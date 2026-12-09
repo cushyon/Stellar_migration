@@ -1,4 +1,4 @@
-import { Keypair, rpc, xdr } from "@stellar/stellar-sdk";
+import { Asset, Keypair, rpc, xdr } from "@stellar/stellar-sdk";
 import { getNetworkConfig } from "@/config/networkConfig";
 import type { Read } from "./vaultReads";
 
@@ -81,6 +81,52 @@ export async function readAccountBalance(
         sequence: entry.seqNum.toString(),
       },
     };
+  } catch {
+    return { ok: false, failure: { kind: "unavailable" } };
+  }
+}
+
+/** A classic Stellar asset: a code and the account that issues it. */
+export interface ClassicAsset {
+  code: string;
+  issuer: string;
+}
+
+export type TrustlineState =
+  | { kind: "none" }
+  /** `authorized` is false when the issuer does not allow the account to receive the asset. */
+  | { kind: "present"; authorized: boolean };
+
+// The trustline flag AUTHORIZED_FLAG of the Stellar protocol.
+const AUTHORIZED_FLAG = 1;
+
+/** The state of a trustline from its ledger entry, or from no entry. */
+export function trustlineState(entry: { flags: number } | null): TrustlineState {
+  if (!entry) return { kind: "none" };
+  return { kind: "present", authorized: (entry.flags & AUTHORIZED_FLAG) !== 0 };
+}
+
+/**
+ * The trustline of an account for a classic asset, from the RPC. A request that fails gives
+ * "unavailable", not "none".
+ */
+export async function readTrustline(
+  address: string,
+  asset: ClassicAsset,
+  server: Pick<rpc.Server, "getLedgerEntries"> = new rpc.Server(getNetworkConfig().rpcUrl)
+): Promise<Read<TrustlineState>> {
+  try {
+    const key = xdr.LedgerKey.trustline(
+      new xdr.LedgerKeyTrustLine({
+        accountId: Keypair.fromPublicKey(address).xdrPublicKey(),
+        asset: new Asset(asset.code, asset.issuer).toTrustLineXDRObject(),
+      })
+    );
+    const { entries } = await server.getLedgerEntries(key);
+    const found = entries[0];
+    if (!found) return { ok: true, value: trustlineState(null) };
+    if (found.val.type !== "trustline") return { ok: false, failure: { kind: "unavailable" } };
+    return { ok: true, value: trustlineState(found.val.value) };
   } catch {
     return { ok: false, failure: { kind: "unavailable" } };
   }

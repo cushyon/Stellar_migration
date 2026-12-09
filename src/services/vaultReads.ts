@@ -7,11 +7,13 @@ import {
   nativeToScVal,
   rpc,
   scValToNative,
+  StrKey,
   TransactionBuilder,
   type xdr,
 } from "@stellar/stellar-sdk";
 import { getNetworkConfig } from "@/config/networkConfig";
 import { isMissingFunction, raisedError, type RaisedError } from "@/lib/contractErrorOrigin";
+import type { ClassicAsset } from "./accountReads";
 
 /**
  * Why a read gave no value.
@@ -66,6 +68,8 @@ export interface VaultStateRead {
   assetHeld: Read<bigint>;
   /** v4 only. */
   depositCap: Read<bigint>;
+  /** Value of one share in the safe asset, same scale as the epoch values. */
+  shareValueSafe: Read<bigint>;
 }
 
 export interface OwnerPositionRead {
@@ -269,6 +273,7 @@ export async function readVaultSnapshot(
     vault("get_config", [], decodeConfig),
     readView(simulate, baseAssetContractId(), "balance", [addressArg(contractId)], asBigint),
     vault("get_deposit_cap", [], asBigint),
+    vault("share_value_safe", [], asBigint),
   ]);
   const ownerReads = owner
     ? Promise.all([
@@ -279,8 +284,17 @@ export async function readVaultSnapshot(
       ])
     : null;
 
-  const [paused, strategyStopped, epoch, totalAssets, totalSupply, config, assetHeld, depositCap] =
-    await stateReads;
+  const [
+    paused,
+    strategyStopped,
+    epoch,
+    totalAssets,
+    totalSupply,
+    config,
+    assetHeld,
+    depositCap,
+    shareValueSafe,
+  ] = await stateReads;
   const state: VaultStateRead = {
     paused,
     strategyStopped,
@@ -290,6 +304,7 @@ export async function readVaultSnapshot(
     config,
     assetHeld,
     depositCap,
+    shareValueSafe,
   };
   if (!owner || !ownerReads) return { state, position: null };
 
@@ -317,6 +332,115 @@ export async function readVaultGovernance(
     ),
   ]);
   return { codeLocked, pendingAdmin };
+}
+
+/** The safe asset of the vault, as its own contract describes it. */
+export interface SafeAssetRead {
+  contractId: string;
+  symbol: string;
+  decimals: number;
+  /** The code and the issuer of a classic Stellar asset. Null for a contract token, which needs no trustline. */
+  classic: ClassicAsset | null;
+}
+
+/**
+ * The code and the issuer of a classic asset, from the name of its asset contract. The asset
+ * contract of a classic asset is named "CODE:ISSUER". The pair must give back the same contract
+ * id, so that a contract token with such a name is not taken for a classic asset.
+ */
+export function classicAssetOf(name: string, contractId: string, networkPassphrase: string): ClassicAsset | null {
+  const match = /^([A-Za-z0-9]{1,12}):(G[A-Z2-7]{55})$/.exec(name);
+  if (!match || !StrKey.isValidEd25519PublicKey(match[2])) return null;
+  try {
+    const asset = new Asset(match[1], match[2]);
+    return asset.contractId(networkPassphrase) === contractId ? { code: match[1], issuer: match[2] } : null;
+  } catch {
+    return null;
+  }
+}
+
+const safeAssetReads = new Map<string, Promise<Read<SafeAssetRead>>>();
+
+/** The symbol, the decimals and the classic form of an asset contract. One read for each contract. */
+export function readSafeAsset(contractId: string, simulate: Simulate = rpcSimulate()): Promise<Read<SafeAssetRead>> {
+  let read = safeAssetReads.get(contractId);
+  if (!read) {
+    read = Promise.all([
+      readView(simulate, contractId, "name", [], asText),
+      readView(simulate, contractId, "symbol", [], asText),
+      readView(simulate, contractId, "decimals", [], asNumber),
+    ]).then(([name, symbol, decimals]): Read<SafeAssetRead> => {
+      if (!name.ok) return failed(name.failure);
+      if (!symbol.ok) return failed(symbol.failure);
+      if (!decimals.ok) return failed(decimals.failure);
+      const { networkPassphrase } = getNetworkConfig();
+      return {
+        ok: true,
+        value: {
+          contractId,
+          symbol: symbol.value,
+          decimals: decimals.value,
+          classic: classicAssetOf(name.value, contractId, networkPassphrase),
+        },
+      };
+    });
+    // A failed read is asked again on the next call.
+    read.then((answer) => {
+      if (!answer.ok) safeAssetReads.delete(contractId);
+    });
+    safeAssetReads.set(contractId, read);
+  }
+  return read;
+}
+
+/** One asset and the amount that an exit pays in it. */
+export interface Payout {
+  asset: string;
+  amount: bigint;
+}
+
+/** The result of `redeem_in_kind`: a list of (asset contract, amount). */
+export function decodePayouts(native: unknown): Payout[] | undefined {
+  if (!Array.isArray(native)) return undefined;
+  const payouts: Payout[] = [];
+  for (const item of native) {
+    if (!Array.isArray(item) || item.length !== 2) return undefined;
+    const asset = asText(item[0]);
+    const amount = asBigint(item[1]);
+    if (asset === undefined || amount === undefined) return undefined;
+    payouts.push({ asset, amount });
+  }
+  return payouts;
+}
+
+/** The shares of an owner, read now. */
+export function readShares(
+  contractId: string,
+  owner: string,
+  simulate: Simulate = rpcSimulate()
+): Promise<Read<bigint>> {
+  return readView(simulate, contractId, "balance", [addressArg(owner)], asBigint);
+}
+
+/**
+ * What `redeem_in_kind` of these shares pays now, by simulation. Nothing is signed or sent.
+ * The amounts do not depend on the receiver. A receiver with no trustline for a classic asset
+ * makes the simulation fail, so the caller can name another receiver for the quote.
+ */
+export function quoteExitInKind(
+  contractId: string,
+  owner: string,
+  shares: bigint,
+  receiver: string,
+  simulate: Simulate = rpcSimulate()
+): Promise<Read<Payout[]>> {
+  return readView(
+    simulate,
+    contractId,
+    "redeem_in_kind",
+    [addressArg(owner), nativeToScVal(shares, { type: "i128" }), addressArg(receiver)],
+    decodePayouts
+  );
 }
 
 // Vault errors OracleStale, OracleDeviation and PriceUnavailable.
@@ -354,7 +478,6 @@ export function vaultIdentityProblem(
 }
 
 const identityChecks = new Map<string, Promise<string | null>>();
-const identityProblems = new Map<string, string>();
 
 /** Compares the asset and the share decimals of the vault with the configuration, one time for each vault. */
 export function checkVaultIdentity(
@@ -367,17 +490,8 @@ export function checkVaultIdentity(
     check = Promise.all([
       readView(simulate, contractId, "asset", [], asText),
       readView(simulate, contractId, "decimals", [], asNumber),
-    ]).then(([asset, shareDecimals]) => {
-      const problem = vaultIdentityProblem(asset, shareDecimals, expected);
-      if (problem) identityProblems.set(contractId, problem);
-      return problem;
-    });
+    ]).then(([asset, shareDecimals]) => vaultIdentityProblem(asset, shareDecimals, expected));
     identityChecks.set(contractId, check);
   }
   return check;
-}
-
-/** The problem that the check found. It does not wait for the RPC. */
-export function knownVaultIdentityProblem(contractId: string): string | null {
-  return identityProblems.get(contractId) ?? null;
 }

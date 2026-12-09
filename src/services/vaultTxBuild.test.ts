@@ -1,5 +1,16 @@
 import { readFileSync } from "node:fs";
-import { Account, Keypair, nativeToScVal, rpc, SorobanDataBuilder, type Transaction } from "@stellar/stellar-sdk";
+import {
+  Account,
+  Address,
+  Asset,
+  Keypair,
+  nativeToScVal,
+  rpc,
+  scValToNative,
+  SorobanDataBuilder,
+  xdr,
+  type Transaction,
+} from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import { contractErrorText, testnetFaucetText } from "@/content/customerText";
 import { buildVaultCall, TX_VALIDITY_SECONDS, VaultCallError, type BuildRpc } from "./vaultTxBuild";
@@ -11,13 +22,14 @@ const fixtures = JSON.parse(
 const CALLER = Keypair.random().publicKey();
 const RESOURCE_FEE = 5_812_345;
 
-function passingSimulation(shares: bigint) {
+function passingSimulation(result: bigint | xdr.ScVal) {
+  const retval = typeof result === "bigint" ? nativeToScVal(result, { type: "i128" }) : result;
   return rpc.parseRawSimulation({
     id: "1",
     latestLedger: 1,
     minResourceFee: String(RESOURCE_FEE),
     transactionData: new SorobanDataBuilder().setResourceFee(RESOURCE_FEE).build().toXdr("base64"),
-    results: [{ auth: [], xdr: nativeToScVal(shares, { type: "i128" }).toXdr("base64") }],
+    results: [{ auth: [], xdr: retval.toXdr("base64") }],
   } as rpc.Api.RawSimulateTransactionResponse);
 }
 
@@ -110,5 +122,59 @@ describe("buildVaultCall", () => {
       kind: "rpc",
       message: contractErrorText.rpcUnreachable,
     });
+  });
+});
+
+describe("buildVaultCall for the exits of all shares", () => {
+  const XLM = Asset.native().contractId("Test SDF Network ; September 2015");
+  const USDC = "CB3TLW74NBIOT3BUWOZ3TUM6RFDF6A4GVIRUQRQZABG5KPOUL4JJOV2F";
+  const shares = { ...request, amount: BigInt(998_123_723) };
+
+  function callOf(tx: Transaction) {
+    const fn = (tx.operations[0] as unknown as { func: xdr.HostFunction }).func;
+    const call = (fn as unknown as { value: xdr.InvokeContractArgs }).value;
+    const raw = call as unknown as { functionName: unknown; args: xdr.ScVal[] };
+    return { name: String(raw.functionName), args: raw.args.map((arg) => scValToNative(arg)) };
+  }
+
+  it("calls redeem with all the shares and previews the simulated XLM", async () => {
+    const { server, simulated } = standIn({ simulateTransaction: async () => passingSimulation(BigInt(995_761)) });
+    const { preview } = await buildVaultCall("redeemAll", shares, server);
+    expect(preview).toMatchObject({ action: "redeemAll", shares: BigInt(998_123_723), amount: BigInt(995_761), payouts: null });
+    expect(callOf(simulated[0])).toEqual({ name: "redeem", args: [CALLER, BigInt(998_123_723), CALLER] });
+  });
+
+  it("calls redeem_in_kind and previews the amount of each asset", async () => {
+    const payout = xdr.ScVal.scvVec([
+      xdr.ScVal.scvVec([new Address(XLM).toScVal(), nativeToScVal(BigInt(700), { type: "i128" })]),
+      xdr.ScVal.scvVec([new Address(USDC).toScVal(), nativeToScVal(BigInt(55), { type: "i128" })]),
+    ]);
+    const { server, simulated } = standIn({ simulateTransaction: async () => passingSimulation(payout) });
+    const { preview } = await buildVaultCall("redeemInKind", shares, server);
+    expect(preview).toMatchObject({
+      action: "redeemInKind",
+      shares: BigInt(998_123_723),
+      amount: BigInt(700),
+      payouts: [
+        { asset: XLM, amount: BigInt(700) },
+        { asset: USDC, amount: BigInt(55) },
+      ],
+    });
+    expect(callOf(simulated[0])).toEqual({ name: "redeem_in_kind", args: [CALLER, BigInt(998_123_723), CALLER] });
+  });
+
+  it("gives the trustline text when the safe asset contract refuses with code 13", async () => {
+    const { vaultErrorText } = await import("./vaultTxBuild");
+    const text = vaultErrorText({ kind: "contract", contractId: USDC, code: 13 }, "simulation", "redeemInKind", {
+      ...shares,
+      safeAsset: { contractId: USDC, symbol: "USDC" },
+    });
+    expect(text).toBe(contractErrorText.trustlineMissing("USDC"));
+    // Code 10 of the safe asset contract is not the "vault short of XLM" case.
+    const balance = vaultErrorText({ kind: "contract", contractId: USDC, code: 10 }, "simulation", "redeemInKind", {
+      ...shares,
+      safeAsset: { contractId: USDC, symbol: "USDC" },
+    });
+    expect(balance).toBe(contractErrorText.unknownBeforeSigning("USDC contract error 10"));
   });
 });

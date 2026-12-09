@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import {
   lockedBalance,
   readAccountBalance,
+  readTrustline,
   spendableBalance,
+  trustlineState,
   type AccountNumbers,
 } from "./accountReads";
 
@@ -135,6 +137,44 @@ describe("readAccountBalance", () => {
 
   it("is not available for an address that is not valid", async () => {
     expect(await readAccountBalance("not-an-address", fakeServer([]))).toEqual({
+      ok: false,
+      failure: { kind: "unavailable" },
+    });
+  });
+});
+
+describe("trustlineState", () => {
+  it("is none with no entry, and present with the authorized flag", () => {
+    expect(trustlineState(null)).toEqual({ kind: "none" });
+    expect(trustlineState({ flags: 1 })).toEqual({ kind: "present", authorized: true });
+    // Flag 2 alone: the account can keep its offers but cannot receive the asset.
+    expect(trustlineState({ flags: 2 })).toEqual({ kind: "present", authorized: false });
+    expect(trustlineState({ flags: 0 })).toEqual({ kind: "present", authorized: false });
+  });
+});
+
+describe("readTrustline", () => {
+  // Testnet USDC of Circle, read on 2026-12-09: the contract name is "USDC:GBBD...FLA5".
+  const USDC = { code: "USDC", issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5" };
+  const server = (entries: unknown[] | Error) =>
+    ({
+      getLedgerEntries: async () => {
+        if (entries instanceof Error) throw entries;
+        return { entries, latestLedger: 1 };
+      },
+    }) as unknown as Parameters<typeof readTrustline>[2];
+
+  it("reads the flags of the entry", async () => {
+    const entry = { val: { type: "trustline", value: { flags: 1, balance: BigInt(5), limit: BigInt(9) } } };
+    expect(await readTrustline(ADDRESS, USDC, server([entry]))).toEqual({
+      ok: true,
+      value: { kind: "present", authorized: true },
+    });
+  });
+
+  it("is none when the RPC has no entry, and not available when the request fails", async () => {
+    expect(await readTrustline(ADDRESS, USDC, server([]))).toEqual({ ok: true, value: { kind: "none" } });
+    expect(await readTrustline(ADDRESS, USDC, server(new Error("network")))).toEqual({
       ok: false,
       failure: { kind: "unavailable" },
     });

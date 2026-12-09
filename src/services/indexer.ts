@@ -1,10 +1,45 @@
 /**
- * Client for the Cushion indexer API (D3). The dashboard reads vault metrics
- * from indexed Postgres here - not live RPC - for sub-second, consistent stats.
+ * Client for the Cushion indexer API: history, charts, allocation, keeper runs and referrals.
+ * Position, limits and vault state come from the chain (vaultReads.ts).
  */
 import { getNetworkConfig } from "@/config/networkConfig";
 
 const base = () => getNetworkConfig().indexerUrl;
+
+/*
+ * Reachability of the indexer. A request that fails, or an answer with a 5xx status, means
+ * "down". Any other answer, a 404 too, means that the indexer answers.
+ */
+let reachable: boolean | null = null;
+const reachListeners = new Set<() => void>();
+
+/** Null until the first request ends. */
+export function indexerReachable(): boolean | null {
+  return reachable;
+}
+
+export function subscribeIndexerReachable(listener: () => void): () => void {
+  reachListeners.add(listener);
+  return () => reachListeners.delete(listener);
+}
+
+function noteReachable(up: boolean): void {
+  if (reachable === up) return;
+  reachable = up;
+  reachListeners.forEach((listener) => listener());
+}
+
+/** `fetch` that records whether the indexer answers. */
+export async function indexerFetch(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    const res = await fetch(url, init);
+    noteReachable(res.status < 500);
+    return res;
+  } catch (e) {
+    noteReachable(false);
+    throw e;
+  }
+}
 
 export interface VaultStats {
   vaultId: string;
@@ -53,7 +88,7 @@ export async function fetchVaultHistory(
   range: string
 ): Promise<VaultHistoryPoint[]> {
   try {
-    const res = await fetch(`${base()}/vaults/${contractId}/history?range=${range}`, {
+    const res = await indexerFetch(`${base()}/vaults/${contractId}/history?range=${range}`, {
       cache: "no-store",
     });
     if (!res.ok) return [];
@@ -79,7 +114,7 @@ export async function fetchUserPositionHistory(
   range: string
 ): Promise<PositionHistoryPoint[]> {
   try {
-    const res = await fetch(
+    const res = await indexerFetch(
       `${base()}/users/${address}/vaults/${contractId}/history?range=${range}`,
       { cache: "no-store" }
     );
@@ -92,7 +127,7 @@ export async function fetchUserPositionHistory(
 
 export async function fetchPriceHistory(symbol: string, days: number): Promise<PricePoint[]> {
   try {
-    const res = await fetch(`${base()}/prices/${symbol}?days=${days}`, { cache: "no-store" });
+    const res = await indexerFetch(`${base()}/prices/${symbol}?days=${days}`, { cache: "no-store" });
     if (!res.ok) return [];
     return (await res.json()) as PricePoint[];
   } catch {
@@ -102,7 +137,7 @@ export async function fetchPriceHistory(symbol: string, days: number): Promise<P
 
 export async function fetchVaultStats(contractId: string): Promise<VaultStats | null> {
   try {
-    const res = await fetch(`${base()}/vaults/${contractId}/stats`, { cache: "no-store" });
+    const res = await indexerFetch(`${base()}/vaults/${contractId}/stats`, { cache: "no-store" });
     if (!res.ok) return null;
     return (await res.json()) as VaultStats;
   } catch {
@@ -112,7 +147,7 @@ export async function fetchVaultStats(contractId: string): Promise<VaultStats | 
 
 export async function fetchUserPositions(address: string): Promise<UserPosition[]> {
   try {
-    const res = await fetch(`${base()}/users/${address}/positions`, { cache: "no-store" });
+    const res = await indexerFetch(`${base()}/users/${address}/positions`, { cache: "no-store" });
     if (!res.ok) return [];
     return (await res.json()) as UserPosition[];
   } catch {
@@ -120,28 +155,18 @@ export async function fetchUserPositions(address: string): Promise<UserPosition[
   }
 }
 
-export interface VaultRisk {
-  vault: string;
-  ts: string;
-  nav: string;
-  sharePrice: number;
-  basePct: number; // share of the NAV held in the base asset
-  floorPct: number; // floor as a fraction of the epoch start value
-  valuePct: number | null; // share value as a fraction of the epoch start value
-  cushionPct: number; // (value - floor) / start value
-  epochActive: boolean;
-  stopped: boolean; // the value reached the floor: the strategy only sells now
-  oracleOk: boolean;
-  paused: boolean;
-  alerts: string[];
-}
-
 export interface StrategyRun {
   id: number;
   vault: string;
   ts: string;
-  action: "hold" | "buy_risky" | "sell_risky";
-  status: "skipped" | "submitted" | "rejected" | "unknown";
+  /** record_stop: the keeper asked the vault to record a stop (v4). */
+  action: "hold" | "buy_risky" | "sell_risky" | "record_stop";
+  /**
+   * dry_run: simulated, nothing sent. not_sent: the network asked to try later. expired: the
+   * transaction never reached a ledger before its end of validity. `trades=1` gives only
+   * submitted, rejected and unknown.
+   */
+  status: "skipped" | "submitted" | "rejected" | "unknown" | "dry_run" | "not_sent" | "expired";
   targetRiskyPct: number | null;
   actualRiskyPct: number | null;
   amountIn: string | null;
@@ -152,18 +177,6 @@ export interface StrategyRun {
   detail: string | null;
 }
 
-/** Latest risk picture of the vault. Null while the keeper has written none. */
-export async function fetchVaultRisk(contractId: string): Promise<VaultRisk | null> {
-  try {
-    const res = await fetch(`${base()}/vaults/${contractId}/risk`, { cache: "no-store" });
-    if (!res.ok) return null;
-    const body = (await res.json()) as { latest: VaultRisk };
-    return body.latest;
-  } catch {
-    return null;
-  }
-}
-
 /** Recent strategy decisions, newest first. `tradesOnly` leaves out the hold rows. */
 export async function fetchStrategyRuns(
   contractId: string,
@@ -172,7 +185,7 @@ export async function fetchStrategyRuns(
 ): Promise<StrategyRun[]> {
   try {
     const query = `limit=${limit}${tradesOnly ? "&trades=1" : ""}`;
-    const res = await fetch(`${base()}/vaults/${contractId}/strategy-runs?${query}`, {
+    const res = await indexerFetch(`${base()}/vaults/${contractId}/strategy-runs?${query}`, {
       cache: "no-store",
     });
     if (!res.ok) return [];
@@ -208,61 +221,120 @@ export interface ReferralSummary {
   referredBy: { vault: string; referrer: string; code: string; depositTx: string | null } | null;
 }
 
-/** The referral code of a wallet. The indexer creates it on the first call. */
-export async function fetchReferralCode(address: string): Promise<string | null> {
+/** The answer of a referral route: the data, or the HTTP status and the code of the error body. */
+export type IndexerAnswer<T> = { ok: true; data: T } | { ok: false; status: number | null; code: string | null };
+
+async function indexerJson<T>(url: string, init?: RequestInit): Promise<IndexerAnswer<T>> {
+  let res: Response;
   try {
-    const res = await fetch(`${base()}/referrals/code/${address}`, { cache: "no-store" });
-    if (!res.ok) return null;
-    return ((await res.json()) as { code: string }).code;
+    res = await indexerFetch(url, { cache: "no-store", ...init });
   } catch {
-    return null;
+    return { ok: false, status: null, code: null };
   }
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (res.ok) return { ok: true, data: body as T };
+  const code = (body as { code?: unknown } | null)?.code;
+  return { ok: false, status: res.status, code: typeof code === "string" ? code : null };
 }
 
-export async function fetchReferralSummary(address: string): Promise<ReferralSummary | null> {
-  try {
-    const res = await fetch(`${base()}/users/${address}/referrals`, { cache: "no-store" });
-    if (!res.ok) return null;
-    return (await res.json()) as ReferralSummary;
-  } catch {
-    return null;
-  }
+const postJson = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+/**
+ * The referral code of a wallet. On testnet the indexer creates it on the first call. On mainnet
+ * it answers 404 until the wallet signs the text of a new invite link.
+ */
+export function fetchReferralCode(address: string): Promise<IndexerAnswer<{ code: string }>> {
+  return indexerJson(`${base()}/referrals/code/${address}`);
 }
 
-/** The message that the wallet must sign to claim a code. */
-export async function fetchReferralMessage(
+export function fetchReferralSummary(address: string): Promise<IndexerAnswer<ReferralSummary>> {
+  return indexerJson(`${base()}/users/${address}/referrals`);
+}
+
+/** The text that the wallet signs to confirm an invitation. */
+export function fetchReferralMessage(
   vault: string,
   address: string,
   code: string
-): Promise<{ issuedAt: number; message: string } | null> {
-  try {
-    const url = `${base()}/referrals/message?vault=${vault}&address=${address}&code=${code}`;
-    const res = await fetch(url, { cache: "no-store" });
-    if (!res.ok) return null;
-    return (await res.json()) as { issuedAt: number; message: string };
-  } catch {
-    return null;
-  }
+): Promise<IndexerAnswer<{ issuedAt: number; message: string }>> {
+  return indexerJson(`${base()}/referrals/message?vault=${vault}&address=${address}&code=${code}`);
 }
 
-/** Send the signed claim. Returns the error text of the indexer when refused. */
-export async function postReferralClaim(input: {
+/** Send the signed confirmation of an invitation. */
+export function postReferralClaim(input: {
   vault: string;
   address: string;
   code: string;
   issuedAt: number;
   signature: string;
-}): Promise<{ ok: true } | { ok: false; error: string }> {
-  try {
-    const res = await fetch(`${base()}/referrals/claim`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    });
-    const body = await res.json();
-    if (!res.ok) return { ok: false, error: String(body?.error ?? "the claim was refused") };
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: (e as Error).message };
-  }
+}): Promise<IndexerAnswer<unknown>> {
+  return indexerJson(`${base()}/referrals/claim`, postJson(input));
 }
+
+/** The text that the wallet signs to create its invite link. 404 while the service has no app domain. */
+export function fetchLinkMessage(address: string): Promise<IndexerAnswer<{ issuedAt: number; message: string }>> {
+  return indexerJson(`${base()}/referrals/code-message?address=${address}`);
+}
+
+/** Send the signed request for a new invite link. */
+export function postReferralLink(input: {
+  address: string;
+  issuedAt: number;
+  signature: string;
+}): Promise<IndexerAnswer<{ address: string; code: string; created: boolean }>> {
+  return indexerJson(`${base()}/referrals/code`, postJson(input));
+}
+
+/** One trade of the strategy, from the `strategy` event of the vault. Amounts are whole units of the token. */
+export interface StrategyEvent {
+  /** The event id. The ids sort in the order of the chain. */
+  id: string;
+  ts: string;
+  ledger: number;
+  txHash: string | null;
+  operator: string | null;
+  nonce: string | null;
+  tokenIn: string | null;
+  tokenOut: string | null;
+  amountIn: string | null;
+  amountOut: string | null;
+  navBefore: string | null;
+  navAfter: string | null;
+  /** The value that the trade lost, in bps of the trade value at the oracle price. Negative: it gained. */
+  costBps: number | null;
+  /** The keeper row of the same transaction, or null for a trade that the keeper did not send. */
+  keeperRunId: number | null;
+}
+
+/**
+ * One change of the code, the settings, the roles or the state of the vault. `fields` holds the
+ * named values of the known types. Numbers of the chain are strings, an empty option is null.
+ */
+export interface GovernanceEvent {
+  id: string;
+  ts: string;
+  ledger: number;
+  txHash: string | null;
+  type: string;
+  fields: Record<string, unknown>;
+}
+
+/** One page of events, newest first. `before`: only the events older than this id. */
+export type EventPageFetch<T> = (contractId: string, limit: number, before?: string) => Promise<IndexerAnswer<T[]>>;
+
+const pageQuery = (limit: number, before?: string) => `limit=${limit}${before ? `&before=${before}` : ""}`;
+
+export const fetchStrategyEvents: EventPageFetch<StrategyEvent> = (contractId, limit, before) =>
+  indexerJson(`${base()}/vaults/${contractId}/strategy-events?${pageQuery(limit, before)}`);
+
+export const fetchGovernanceEvents: EventPageFetch<GovernanceEvent> = (contractId, limit, before) =>
+  indexerJson(`${base()}/vaults/${contractId}/governance-events?${pageQuery(limit, before)}`);

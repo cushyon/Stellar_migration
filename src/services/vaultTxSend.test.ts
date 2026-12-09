@@ -12,7 +12,13 @@ import {
 } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import { submissionErrorText, walletText } from "@/content/customerText";
-import { sendVaultCall, transactionHash, type SendPhase, type SendRpc } from "./vaultTxSend";
+import {
+  operationCodes,
+  sendVaultCall,
+  transactionHash,
+  type SendPhase,
+  type SendRpc,
+} from "./vaultTxSend";
 
 const VALID_UNTIL = 1_900_000_000;
 const SOURCE = Keypair.random().publicKey();
@@ -139,6 +145,22 @@ describe("sendVaultCall", () => {
     expect(getCount()).toBe(67);
   });
 
+  it("reads the close time that the RPC sends as a string", async () => {
+    const { server } = scriptedRpc(
+      [{ status: "PENDING" }],
+      [notFound(VALID_UNTIL - 10), { ...notFound(0), latestLedgerCloseTime: String(VALID_UNTIL + 1) }]
+    );
+    expect((await run(server)).outcome.kind).toBe("expired");
+  });
+
+  it("does not say expired for a close time that is not a number", async () => {
+    const { server } = scriptedRpc(
+      [{ status: "PENDING" }],
+      [{ ...notFound(0), latestLedgerCloseTime: "not a time" }]
+    );
+    expect((await run(server)).outcome.kind).toBe("unknown");
+  });
+
   it("does not say expired while the RPC has no ledger after the validity", async () => {
     const { server } = scriptedRpc([{ status: "PENDING" }], [notFound(VALID_UNTIL - 5)]);
     expect((await run(server)).outcome.kind).toBe("unknown");
@@ -167,5 +189,28 @@ describe("sendVaultCall", () => {
       kind: "failed",
       error: { kind: "contract", contractId: fixtures.nativeAsset, code: 10 },
     });
+  });
+});
+
+describe("operationCodes", () => {
+  function failedResult(results: xdr.OperationResult[]): xdr.TransactionResult {
+    return new xdr.TransactionResult({
+      feeCharged: xdr.Int64.fromString("100"),
+      result: xdr.TransactionResultResult.txFailed(results),
+      ext: xdr.TransactionResultExt.v0(),
+    });
+  }
+
+  it("reads the inner code of an operation that ran, and the outer code of one that did not", () => {
+    const lowReserve = xdr.OperationResult.opInner(
+      xdr.OperationResultTr.changeTrust(xdr.ChangeTrustResult.changeTrustLowReserve())
+    );
+    const tooMany = xdr.OperationResult.opTooManySubentries();
+    expect(operationCodes(failedResult([lowReserve]))).toEqual(["changeTrustLowReserve"]);
+    expect(operationCodes(failedResult([tooMany]))).toEqual(["opTooManySubentries"]);
+  });
+
+  it("is empty with no result", () => {
+    expect(operationCodes(undefined)).toEqual([]);
   });
 });

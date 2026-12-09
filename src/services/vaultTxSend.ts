@@ -34,7 +34,14 @@ export type SuccessfulTransaction = rpc.Api.GetSuccessfulTransactionResponse;
 
 export type SendOutcome =
   | { kind: "success"; hash: string; ledger: number; found: SuccessfulTransaction }
-  | { kind: "failed"; hash: string; ledger: number; error: RaisedError | null }
+  | {
+      kind: "failed";
+      hash: string;
+      ledger: number;
+      error: RaisedError | null;
+      /** The result code of each operation, e.g. "changeTrustLowReserve". Empty when not readable. */
+      operationCodes: string[];
+    }
   /** A ledger after the validity does not have the transaction: it can never be applied. */
   | { kind: "expired"; hash: string }
   /** The validity ended by the clock of the browser and the RPC gave no final answer. */
@@ -141,8 +148,14 @@ export async function sendVaultCall(
     } else if (found.status === rpc.Api.GetTransactionStatus.SUCCESS) {
       return { kind: "success", hash, ledger: found.ledger, found };
     } else if (found.status === rpc.Api.GetTransactionStatus.FAILED) {
-      return { kind: "failed", hash, ledger: found.ledger, error: raisedError({ events: failureEvents(found) }) };
-    } else if (found.latestLedgerCloseTime > validUntil) {
+      return {
+        kind: "failed",
+        hash,
+        ledger: found.ledger,
+        error: raisedError({ events: failureEvents(found) }),
+        operationCodes: operationCodes(found.resultXdr),
+      };
+    } else if (closedAfter(found.latestLedgerCloseTime, validUntil)) {
       // Each ledger that could include the transaction is in the RPC, and none has it.
       return { kind: "expired", hash };
     }
@@ -151,6 +164,47 @@ export async function sendVaultCall(
     else if (accepted) show("confirming");
     if (now() / 1000 > validUntil + graceSeconds) return { kind: "unknown", hash };
     await sleep(pollMs);
+  }
+}
+
+/**
+ * The result code of each operation of a transaction result: the inner code (for example
+ * "changeTrustLowReserve"), or the outer code when the operation did not run (for example
+ * "opTooManySubentries").
+ */
+export function operationCodes(result: xdr.TransactionResult | undefined): string[] {
+  type Union = { type?: unknown; value?: unknown };
+  const name = (union: unknown): string | null => {
+    const type = (union as Union | null)?.type;
+    return typeof type === "string" ? type : null;
+  };
+  try {
+    const results = (result as unknown as { result?: Union } | undefined)?.result?.value;
+    if (!Array.isArray(results)) return [];
+    return results.map((op: Union) => {
+      if (name(op) !== "opInner") return name(op) ?? "";
+      // opInner holds the operation type, which holds the code of that operation.
+      const operation = op.value as Union | undefined;
+      return name(operation?.value) ?? name(operation) ?? "";
+    });
+  } catch {
+    return [];
+  }
+}
+
+// The RPC sends the close time as a string. A value that is not a number proves nothing.
+function closedAfter(closeTime: unknown, validUntil: number): boolean {
+  const seconds = Number(closeTime);
+  return Number.isFinite(seconds) && seconds > validUntil;
+}
+
+/** The value that the contract call returned, as a JavaScript value. Null when not readable. */
+export function returnedValue(found: SuccessfulTransaction): unknown {
+  if (!found.returnValue) return null;
+  try {
+    return scValToNative(found.returnValue);
+  } catch {
+    return null;
   }
 }
 
