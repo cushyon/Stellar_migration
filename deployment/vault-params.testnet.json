@@ -1,0 +1,60 @@
+{
+  "_about": "Testnet rehearsal of the mainnet deployment. Real Reflector testnet feed, Aquarius and Soroswap adapters, test USDC of the team. No secret in this file. Each value of vault.config, vault.deposit_cap and seed_deposit.amount is a PARAM: risk parameter, set per deployment.",
+  "network": "testnet",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "rpc_url": "https://soroban-testnet.stellar.org",
+  "wasm_dir": "target/wasm32v1-none/release",
+  "aquarius_adapter": {
+    "_source": "XLM / test USDC pool on the Aquarius testnet deployment, made for this rehearsal",
+    "pool": "CDPTQ4WYNUBC56DUNJKXQFDFY7LKSSOFY2QAV6GJWAW3RLMU4CMLHMWR"
+  },
+  "soroswap_adapter": {
+    "_source": "Soroswap router on testnet",
+    "router": "CCJUD55AG6W5HAI5LRVNKAE5WDP5XGZBUDS5WNTIVDU7O264UZZE7BRD"
+  },
+  "vault": {
+    "_roles": "Throwaway testnet accounts. The admin is not the deployer, as on mainnet.",
+    "admin": "GCVMSQERPE2AT3CM2VXIVSICT5VCNME3S5FAUEFJOLQU5DI7Z2KU5UP4",
+    "operator": "GAZ7USGS3DGRXY6I44IFBVQUDJO23DK5TXP5P76IYVKB4KXFQ75JXFH3",
+    "guardian": "GDIJE3BHG3KSXEUE4SCNBAH5SP22FS6NVNHF5X4T5HP3HRFJ7UFJSH5W",
+    "fee_recipient": "GBOZEGWLYAAD3H4AZU5LLYJYZSITIMUI6MPXQGNUJRKOHENVZWU7GCUL",
+    "_asset": "XLM asset contract on testnet",
+    "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "name": "Cushion XLM Vault v4 rehearsal",
+    "symbol": "cXLMr",
+    "_config": "Each value is a PARAM: risk parameter, set per deployment. mgmt_fee_bps and perf_fee_bps are 0 in this rehearsal.",
+    "config": {
+      "max_trade_size": "5000000000",
+      "cooldown_period": 60,
+      "allowed_tokens": [
+        "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+        "CCGOHBOQ7IUMOCK4GZKZXFIQ6UY53USCCZ3CB65SHRYF24SKM7JYJ2BT"
+      ],
+      "allowed_routers": ["@aquarius_adapter", "@soroswap_adapter"],
+      "max_slippage_bps": 300,
+      "safe_asset": "CCGOHBOQ7IUMOCK4GZKZXFIQ6UY53USCCZ3CB65SHRYF24SKM7JYJ2BT",
+      "floor_bps": 6000,
+      "lockin_bps": 1900,
+      "restart_delay": 86400,
+      "reflector_id": "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63",
+      "asset_symbols": {
+        "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC": "XLM",
+        "CCGOHBOQ7IUMOCK4GZKZXFIQ6UY53USCCZ3CB65SHRYF24SKM7JYJ2BT": "USDC"
+      },
+      "deviation_bps": 500,
+      "staleness": 900,
+      "decimals_offset": 3,
+      "mgmt_fee_bps": 0,
+      "perf_fee_bps": 0,
+      "entry_fee_bps": 30
+    },
+    "_deposit_cap": "PARAM: risk parameter, set per deployment. Base units (7 decimals): 100,000 XLM.",
+    "deposit_cap": "1000000000000"
+  },
+  "seed_deposit": {
+    "_amount": "PARAM: risk parameter, set per deployment. 100 XLM from the deployer.",
+    "amount": "1000000000",
+    "receiver": "GBOZEGWLYAAD3H4AZU5LLYJYZSITIMUI6MPXQGNUJRKOHENVZWU7GCUL"
+  },
+  "admin_steps": ["start_epoch"]
+}

@@ -1,17 +1,182 @@
 {
   "network": "testnet",
-  "vault": "CD6LYP5LKO27USXHLEZU7MCOWKG7J4C25HMVJOUEXVIZ74UAW27OTLMH",
-  "oracle": "CBO2YVCAX2BCP5ORUT6TSCCPGC4Q5PGUCYJJPPLSQT6ENVHVZ7ARCFSE",
-  "floor_bps": 6000,
-  "checked_at": "2026-09-28T10:05:21Z",
-  "scenarios": [
-    {"scenario":"calm market, three cycles","expected":"allocation reaches the target","observed":"target 90.3%, actual 90.3% XLM"},
-    {"scenario":"XLM -30%","expected":"the keeper sells XLM","observed":"from 86.6% to 49.5%, target 49.5%"},
-    {"scenario":"XLM -70%","expected":"everything in the safe asset, strategy stopped","observed":"target 0.0%, actual 0.0% XLM, stopped true"},
-    {"scenario":"quote 1 hour old","expected":"no trade","observed":"[keeper] hold: oracle unavailable"},
-    {"scenario":"TST quote 2x the recent mean","expected":"no trade","observed":"[keeper] hold: oracle unavailable"},
-    {"scenario":"venue pays 10% under","expected":"rejected with 43","observed":"error 43"},
-    {"scenario":"vault paused","expected":"no trade","observed":"[keeper] hold: vault is paused"},
-    {"scenario":"vault restored","expected":"safe asset held, product config back","observed":"0.0% XLM, stopped true"}
+  "checked_at": "2026-12-09T15:25:12Z",
+  "vault": "CASOIGDNSIQH6BWPYEEVZQJXGNMMPDSXR7RYVH7AVZP2X3BZ73OWNZCX",
+  "oracle": "CAH44CLN534KK3J3Y5C25VY5FSFYVJR7W46CNPOKF7UZQ2FG6REQBBUU",
+  "router": "CCBQYWNGSQ2UBXQKLDKJ3CEMO4VPQ45V3Z2M7HJXDLYXCTECKPP4BGYR",
+  "keeper_transactions": {
+    "fall_sale": "9424542e22f885fd1cc5e8dd4f567a5c76e5a9e3bdd9a19a2d242d3df579b58f",
+    "record_stop": "e367425c0a5c1fbd22337159d04422d4973f63541af385ec6ea55d68518fad1d",
+    "first_stop_sale": "705597610b0c24ade6f742f923c1cd6cf4dbd0741ae045a873bc6568fd637b13"
+  },
+  "pass": 27,
+  "fail": 0,
+  "cases": [
+    {
+      "case": "calm: the keeper reaches its target, then holds",
+      "expected": "yes",
+      "got": "yes",
+      "status": "pass"
+    },
+    {
+      "case": "XLM -30%: the keeper sells XLM",
+      "expected": "true",
+      "got": "true",
+      "status": "pass",
+      "transaction": "9424542e22f885fd1cc5e8dd4f567a5c76e5a9e3bdd9a19a2d242d3df579b58f"
+    },
+    {
+      "case": "XLM -30%: no sale over max_trade_size",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "XLM -30%: the keeper buys nothing",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "XLM -30%: the keeper reaches its target, then holds",
+      "expected": "yes",
+      "got": "yes",
+      "status": "pass"
+    },
+    {
+      "case": "SAFE quote off its history: no trade",
+      "expected": "37",
+      "got": "37",
+      "status": "pass"
+    },
+    {
+      "case": "SAFE quote off its history: the keeper tries no buy",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "SAFE quote back: the keeper buys XLM",
+      "expected": "1",
+      "got": "1",
+      "status": "pass",
+      "transaction": "5828d4c67be35f66617cee645ed91d11ae5fc29d69f8db60dfe052503dc145a2"
+    },
+    {
+      "case": "crash: the share value is at or under the floor",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "crash: no stop is recorded yet",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "paused: the keeper sends no trade",
+      "expected": "38",
+      "got": "38",
+      "status": "pass"
+    },
+    {
+      "case": "paused: the keeper holds",
+      "expected": "1",
+      "got": "1",
+      "status": "pass"
+    },
+    {
+      "case": "at the floor: the keeper sends record_stop itself",
+      "expected": "1",
+      "got": "1",
+      "status": "pass",
+      "transaction": "e367425c0a5c1fbd22337159d04422d4973f63541af385ec6ea55d68518fad1d"
+    },
+    {
+      "case": "the stop is recorded onchain (stopped_at > 0)",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "restart before restart_delay",
+      "expected": "48",
+      "got": "48",
+      "status": "pass"
+    },
+    {
+      "case": "stale quote: the keeper sends no trade",
+      "expected": "38",
+      "got": "38",
+      "status": "pass"
+    },
+    {
+      "case": "stale quote: the keeper holds",
+      "expected": "1",
+      "got": "1",
+      "status": "pass"
+    },
+    {
+      "case": "stale quote: the vault refuses a sale too",
+      "expected": "40",
+      "got": "40",
+      "status": "pass"
+    },
+    {
+      "case": "stopped: the keeper sells all the XLM",
+      "expected": "0",
+      "got": "0",
+      "status": "pass",
+      "transaction": "705597610b0c24ade6f742f923c1cd6cf4dbd0741ae045a873bc6568fd637b13"
+    },
+    {
+      "case": "stopped: one sale for each step of max_trade_size",
+      "expected": "2",
+      "got": "2",
+      "status": "pass"
+    },
+    {
+      "case": "stopped: no sale over max_trade_size",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "stopped: the keeper buys nothing",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "stopped: with no XLM left, the keeper holds",
+      "expected": "hold skipped: the strategy has stopped and holds no risky asset",
+      "got": "hold skipped: the strategy has stopped and holds no risky asset",
+      "status": "pass"
+    },
+    {
+      "case": "stopped: the stop time does not move",
+      "expected": "1796829805",
+      "got": "1796829805",
+      "status": "pass"
+    },
+    {
+      "case": "stopped: a trade that adds risk is refused",
+      "expected": "44",
+      "got": "44",
+      "status": "pass"
+    },
+    {
+      "case": "end: the config is the stored config",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "end: the vault is not paused",
+      "expected": "false",
+      "got": "false",
+      "status": "pass"
+    }
   ]
 }

@@ -1,41 +1,666 @@
 {
   "network": "testnet",
-  "vault": "CD6LYP5LKO27USXHLEZU7MCOWKG7J4C25HMVJOUEXVIZ74UAW27OTLMH",
-  "router": "CBQRVMZNNISIVHHUPY4SMTMPCF3QZSW6JGNHB2REZ3EBY5Q7ZBRGVIL4",
-  "token": "CAJGMOESC4BH7LZ2NMPZVUKO7WWOWIXD7SHEW5QZYDWOL226ZIYJQ5ZG",
-  "mock_oracle": "CBO2YVCAX2BCP5ORUT6TSCCPGC4Q5PGUCYJJPPLSQT6ENVHVZ7ARCFSE",
-  "checked_at": "2026-09-27T18:53:20Z",
-  "pass": 29,
+  "checked_at": "2026-12-09T14:49:06Z",
+  "vault": "CCOFJIPB6YIEKMZ7H6KUDK26VJ6MLC2YFEKY4LREWDFNWPKR47CQ6JFF",
+  "router": "CAIX6WFTT5DSSFJT5NZEYUPNAHSPQWZPTYHHBUFVPWND2REIX6N4C3TX",
+  "oracle": "CCLTNMWC6R3LMJLLYYF5HZKR5ETONS6YEK4XWAZUWV32BDHO7QHSVASX",
+  "pass": 106,
   "fail": 0,
   "cases": [
-    {"case":"caller is not the operator","expected":"20","got":"20","status":"pass"},
-    {"case":"nonce mismatch","expected":"26","got":"26","status":"pass"},
-    {"case":"deadline in the past","expected":"27","got":"27","status":"pass"},
-    {"case":"token not in the allowlist","expected":"21","got":"21","status":"pass"},
-    {"case":"router not in the allowlist","expected":"29","got":"29","status":"pass"},
-    {"case":"trade above max_trade_size","expected":"22","got":"22","status":"pass"},
-    {"case":"output below min_amount_out","expected":"24","got":"24","status":"pass"},
-    {"case":"output below the oracle cap","expected":"43","got":"43","status":"pass"},
-    {"case":"fair swap XLM -> TST is accepted","expected":"13","got":"13","status":"pass"},
-    {"case":"fair swap keeps the NAV","expected":"996000000","got":"996000000","status":"pass"},
-    {"case":"second trade inside cooldown","expected":"23","got":"23","status":"pass"},
-    {"case":"de-risk of 50 more XLM is accepted","expected":"50","got":"50","status":"pass"},
-    {"case":"add risk that breaks the floor","expected":"28","got":"28","status":"pass"},
-    {"case":"add risk at a fair price is accepted","expected":"60","got":"60","status":"pass"},
-    {"case":"mock oracle, healthy quote","expected":"ok","got":"ok","status":"pass"},
-    {"case":"quote older than staleness","expected":"40","got":"40","status":"pass"},
-    {"case":"quote far from recent prices","expected":"41","got":"41","status":"pass"},
-    {"case":"crash: the strategy has stopped","expected":"true","got":"true","status":"pass"},
-    {"case":"stopped: adding risk is refused","expected":"44","got":"44","status":"pass"},
-    {"case":"stopped: de-risk is still allowed","expected":"ok","got":"ok","status":"pass"},
-    {"case":"restart the epoch while stopped","expected":"ok","got":"ok","status":"pass"},
-    {"case":"the new floor is lower","expected":"true","got":"true","status":"pass"},
-    {"case":"restart refused while live","expected":"46","got":"46","status":"pass"},
-    {"case":"new high lifts the floor","expected":"true","got":"true","status":"pass"},
-    {"case":"a fall never lowers the floor","expected":"70502400000","got":"70502400000","status":"pass"},
-    {"case":"paused: strategy is blocked","expected":"1000","got":"1000","status":"pass"},
-    {"case":"paused: deposit is blocked","expected":"1000","got":"1000","status":"pass"},
-    {"case":"paused: withdraw still works","expected":"ok","got":"ok","status":"pass"},
-    {"case":"vault is back to XLM only","expected":"0","got":"0","status":"pass"}
+    {
+      "case": "caller is not the operator",
+      "expected": "20",
+      "got": "20",
+      "status": "pass"
+    },
+    {
+      "case": "nonce mismatch",
+      "expected": "26",
+      "got": "26",
+      "status": "pass"
+    },
+    {
+      "case": "deadline in the past",
+      "expected": "27",
+      "got": "27",
+      "status": "pass"
+    },
+    {
+      "case": "token not in the allowlist",
+      "expected": "21",
+      "got": "21",
+      "status": "pass"
+    },
+    {
+      "case": "router not in the allowlist",
+      "expected": "29",
+      "got": "29",
+      "status": "pass"
+    },
+    {
+      "case": "trade above max_trade_size",
+      "expected": "22",
+      "got": "22",
+      "status": "pass"
+    },
+    {
+      "case": "trade of zero",
+      "expected": "22",
+      "got": "22",
+      "status": "pass"
+    },
+    {
+      "case": "trade of less than zero",
+      "expected": "22",
+      "got": "22",
+      "status": "pass"
+    },
+    {
+      "case": "output below min_amount_out",
+      "expected": "24",
+      "got": "24",
+      "status": "pass"
+    },
+    {
+      "case": "output below the oracle cap",
+      "expected": "43",
+      "got": "43",
+      "status": "pass"
+    },
+    {
+      "case": "fair de-risk trade is accepted",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "041e5dbee04533e5751a0a54552a4e3146840a8943c706c64a91245608331173"
+    },
+    {
+      "case": "fair trade moves the nonce",
+      "expected": "1",
+      "got": "1",
+      "status": "pass"
+    },
+    {
+      "case": "fair trade keeps the NAV",
+      "expected": "1300000001",
+      "got": "1300000001",
+      "status": "pass"
+    },
+    {
+      "case": "fair trade pays SAFE at the price",
+      "expected": "100000000",
+      "got": "100000000",
+      "status": "pass"
+    },
+    {
+      "case": "second trade inside the cooldown",
+      "expected": "23",
+      "got": "23",
+      "status": "pass"
+    },
+    {
+      "case": "config: slippage cap over its limit",
+      "expected": "32",
+      "got": "32",
+      "status": "pass"
+    },
+    {
+      "case": "config: token list without the base",
+      "expected": "32",
+      "got": "32",
+      "status": "pass"
+    },
+    {
+      "case": "config: restart_delay is fixed",
+      "expected": "33",
+      "got": "33",
+      "status": "pass"
+    },
+    {
+      "case": "config: decimals_offset is fixed",
+      "expected": "33",
+      "got": "33",
+      "status": "pass"
+    },
+    {
+      "case": "config: a held token cannot leave",
+      "expected": "34",
+      "got": "34",
+      "status": "pass"
+    },
+    {
+      "case": "deposit cap under zero",
+      "expected": "32",
+      "got": "32",
+      "status": "pass"
+    },
+    {
+      "case": "set_config by a non-admin",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    },
+    {
+      "case": "accept_admin with no proposal",
+      "expected": "35",
+      "got": "35",
+      "status": "pass"
+    },
+    {
+      "case": "propose_admin by a non-admin",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    },
+    {
+      "case": "admin proposes the next admin",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "2492edae158ae4296b71d238ef37811d066d05b123d6b21e656cd42c4b6ff332"
+    },
+    {
+      "case": "pending admin is the proposed address",
+      "expected": "\"GDBL52H2TOE5HCDU2YZ7OHKUOODYQUXONCECUO6DPDCWORYWBBYPIIMD\"",
+      "got": "\"GDBL52H2TOE5HCDU2YZ7OHKUOODYQUXONCECUO6DPDCWORYWBBYPIIMD\"",
+      "status": "pass"
+    },
+    {
+      "case": "proposed address has no power before it accepts",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    },
+    {
+      "case": "proposed address accepts",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "fc56c86c865707dc373dd73c2bde46ff63114b38a4b218daa95a3a2e1446257e"
+    },
+    {
+      "case": "admin moved at the acceptance",
+      "expected": "GDBL52H2TOE5HCDU2YZ7OHKUOODYQUXONCECUO6DPDCWORYWBBYPIIMD",
+      "got": "GDBL52H2TOE5HCDU2YZ7OHKUOODYQUXONCECUO6DPDCWORYWBBYPIIMD",
+      "status": "pass"
+    },
+    {
+      "case": "acceptance removes the proposal",
+      "expected": "null",
+      "got": "null",
+      "status": "pass"
+    },
+    {
+      "case": "old admin has no power after the acceptance",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    },
+    {
+      "case": "admin is back",
+      "expected": "GDVLQYCOR5H5UKTT5JVSRV65LP7WLU5QVCUYA3W2DO7FCQBKLITQGAD6",
+      "got": "GDVLQYCOR5H5UKTT5JVSRV65LP7WLU5QVCUYA3W2DO7FCQBKLITQGAD6",
+      "status": "pass"
+    },
+    {
+      "case": "deposit with the entry fee",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "e02cce8457e9916c9345cce5eb20dadc47cb8e5d2e039fffa0814f7e3da4502f"
+    },
+    {
+      "case": "entry fee: shares equal preview_deposit",
+      "expected": "99332083916",
+      "got": "99332083916",
+      "status": "pass"
+    },
+    {
+      "case": "entry fee: shares come from the assets minus the fee",
+      "expected": "99332083916",
+      "got": "99332083916",
+      "status": "pass"
+    },
+    {
+      "case": "entry fee: fewer shares than with no fee",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "entry fee: the fee stays in the vault",
+      "expected": "1400000001",
+      "got": "1400000001",
+      "status": "pass"
+    },
+    {
+      "case": "max_deposit is the room under the cap",
+      "expected": "100000000",
+      "got": "100000000",
+      "status": "pass"
+    },
+    {
+      "case": "deposit over the cap",
+      "expected": "49",
+      "got": "49",
+      "status": "pass"
+    },
+    {
+      "case": "set_deposit_cap by a non-admin",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    },
+    {
+      "case": "pause by an address with no role",
+      "expected": "25",
+      "got": "25",
+      "status": "pass"
+    },
+    {
+      "case": "guardian pauses",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "464b6b8cae5c6edcee671f7d444fb7a0224353163d881d9f9ae02746709669ca"
+    },
+    {
+      "case": "paused: deposit is refused",
+      "expected": "1000",
+      "got": "1000",
+      "status": "pass"
+    },
+    {
+      "case": "paused: mint is refused",
+      "expected": "1000",
+      "got": "1000",
+      "status": "pass"
+    },
+    {
+      "case": "paused: strategy trade is refused",
+      "expected": "1000",
+      "got": "1000",
+      "status": "pass"
+    },
+    {
+      "case": "paused: withdraw works",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "415b7e05e27ce02c288961456bfcc97f05ce193c20684c7d9eab602ac9959aa4"
+    },
+    {
+      "case": "paused: redeem works",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "99f18f61387c5a77358a190f4f5ef5810c770ac4828c051c48a46df8510cc9b8"
+    },
+    {
+      "case": "paused: redeem_in_kind works",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "f87aa22f4c9428361793e247fffc2b448a573dcaa41cf8e27fe4b9e898f8c264"
+    },
+    {
+      "case": "guardian unpauses",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "b8a0f4d10a2c8776cd23e8887b9859d09e4c3c8989630432ebb2ea3c2fc20010"
+    },
+    {
+      "case": "in kind, small exit: sent",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "ffbcd8269907e60aaca5a736f7b361e3a0308d213f827b38f82f1bfba716943a"
+    },
+    {
+      "case": "in kind, small exit: all in XLM, at the share value",
+      "expected": "38907265",
+      "got": "38907265",
+      "status": "pass"
+    },
+    {
+      "case": "in kind, small exit: no SAFE paid",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "in kind, small exit: vault XLM falls by the payout",
+      "expected": "38907265",
+      "got": "38907265",
+      "status": "pass"
+    },
+    {
+      "case": "in kind, small exit: vault SAFE does not move",
+      "expected": "100000000",
+      "got": "100000000",
+      "status": "pass"
+    },
+    {
+      "case": "XLM leg deviates: add risk refused",
+      "expected": "41",
+      "got": "41",
+      "status": "pass"
+    },
+    {
+      "case": "XLM leg deviates: deposit refused",
+      "expected": "41",
+      "got": "41",
+      "status": "pass"
+    },
+    {
+      "case": "XLM leg deviates: withdraw waits",
+      "expected": "41",
+      "got": "41",
+      "status": "pass"
+    },
+    {
+      "case": "XLM leg deviates: de-risk trade passes",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "2cb6460dce908a9796f2d8e8cdb9538b1085f21a8ddfdc56c39f64853b4e3d7f"
+    },
+    {
+      "case": "XLM leg deviates: the epoch does not move",
+      "expected": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100370389978\",\"initial\":\"100300902708\",\"stopped_at\":0}",
+      "got": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100370389978\",\"initial\":\"100300902708\",\"stopped_at\":0}",
+      "status": "pass"
+    },
+    {
+      "case": "SAFE leg deviates: add risk refused",
+      "expected": "41",
+      "got": "41",
+      "status": "pass"
+    },
+    {
+      "case": "SAFE leg deviates: deposit refused",
+      "expected": "41",
+      "got": "41",
+      "status": "pass"
+    },
+    {
+      "case": "SAFE leg deviates: de-risk trade passes",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "5b0946e4d5db0f7b97b4c0dce381e4bd11e8ed1a1bc289e577de5b7cc5678f55"
+    },
+    {
+      "case": "SAFE leg deviates: the epoch does not move",
+      "expected": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100370389978\",\"initial\":\"100300902708\",\"stopped_at\":0}",
+      "got": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100370389978\",\"initial\":\"100300902708\",\"stopped_at\":0}",
+      "status": "pass"
+    },
+    {
+      "case": "no history: deposit refused",
+      "expected": "51",
+      "got": "51",
+      "status": "pass"
+    },
+    {
+      "case": "no history: add risk refused",
+      "expected": "51",
+      "got": "51",
+      "status": "pass"
+    },
+    {
+      "case": "no history: record_stop refused",
+      "expected": "51",
+      "got": "51",
+      "status": "pass"
+    },
+    {
+      "case": "no history: withdraw works",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "8baba392e6667950c55b071a2717c80eb11e075a94aca829ee7e248f234c0fa9"
+    },
+    {
+      "case": "no history: de-risk trade passes",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "967edafeca62fd7b1725c426292bce45d8850ca318ff52e55d954c0ea47b69ff"
+    },
+    {
+      "case": "stale quote: deposit refused",
+      "expected": "40",
+      "got": "40",
+      "status": "pass"
+    },
+    {
+      "case": "stale quote: withdraw refused",
+      "expected": "40",
+      "got": "40",
+      "status": "pass"
+    },
+    {
+      "case": "stale quote: de-risk refused",
+      "expected": "40",
+      "got": "40",
+      "status": "pass"
+    },
+    {
+      "case": "breaker cases leave the epoch as it was",
+      "expected": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100370389978\",\"initial\":\"100300902708\",\"stopped_at\":0}",
+      "got": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100370389978\",\"initial\":\"100300902708\",\"stopped_at\":0}",
+      "status": "pass"
+    },
+    {
+      "case": "record_stop over the floor",
+      "expected": "47",
+      "got": "47",
+      "status": "pass"
+    },
+    {
+      "case": "staged: value just over the floor",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "staged: strategy not stopped",
+      "expected": "false",
+      "got": "false",
+      "status": "pass"
+    },
+    {
+      "case": "add risk that breaks the floor",
+      "expected": "28",
+      "got": "28",
+      "status": "pass"
+    },
+    {
+      "case": "crash: strategy_stopped",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "crash: no stop is recorded yet",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "crash: record_stop latches the stop",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "c9fe6c505b4af2b35a316466f6821dbcf7642ed18aca0eabe4a06993623122e1"
+    },
+    {
+      "case": "restart before restart_delay",
+      "expected": "48",
+      "got": "48",
+      "status": "pass"
+    },
+    {
+      "case": "stop time is recorded",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "record_stop again returns the stored time",
+      "expected": "1796827435",
+      "got": "1796827435",
+      "status": "pass"
+    },
+    {
+      "case": "stopped: add risk refused",
+      "expected": "44",
+      "got": "44",
+      "status": "pass"
+    },
+    {
+      "case": "stopped: deposit refused",
+      "expected": "44",
+      "got": "44",
+      "status": "pass"
+    },
+    {
+      "case": "stopped: de-risk trade passes",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "07b3b3a057c03cde1e68246b63a7930e5ea476a345a0e50ebc9641f7eaa02787"
+    },
+    {
+      "case": "stopped: de-risk writes no epoch value",
+      "expected": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100405576108\",\"initial\":\"100300902708\",\"stopped_at\":1796827435}",
+      "got": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100405576108\",\"initial\":\"100300902708\",\"stopped_at\":1796827435}",
+      "status": "pass"
+    },
+    {
+      "case": "stopped: redeem_in_kind sent",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "2f97d93372039b98a16643b9f0a1022e635a9733b652e5286923fd3c3c00e36c"
+    },
+    {
+      "case": "stopped: in kind pays the XLM part pro rata",
+      "expected": "24180310",
+      "got": "24180310",
+      "status": "pass"
+    },
+    {
+      "case": "stopped: in kind pays the SAFE part pro rata",
+      "expected": "9528622",
+      "got": "9528622",
+      "status": "pass"
+    },
+    {
+      "case": "recovered: the stop stays latched",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "recovered: the stop time does not move",
+      "expected": "1796827435",
+      "got": "1796827435",
+      "status": "pass"
+    },
+    {
+      "case": "recovered: add risk still refused",
+      "expected": "44",
+      "got": "44",
+      "status": "pass"
+    },
+    {
+      "case": "restart after restart_delay",
+      "expected": "yes",
+      "got": "yes",
+      "status": "pass"
+    },
+    {
+      "case": "restart clears the stop",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "restart while live",
+      "expected": "46",
+      "got": "46",
+      "status": "pass"
+    },
+    {
+      "case": "new high lifts the floor",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "a fall never lowers the floor",
+      "expected": "78592105150",
+      "got": "78592105150",
+      "status": "pass"
+    },
+    {
+      "case": "in kind, large exit: sent",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "9019bdc68ec3fd896eba16686de9061785970514c3018b7b395acbbf39aab082"
+    },
+    {
+      "case": "in kind, large exit: all the XLM of the vault first",
+      "expected": "152082038",
+      "got": "152082038",
+      "status": "pass"
+    },
+    {
+      "case": "in kind, large exit: the rest in SAFE",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "in kind, large exit: at most the share value, less dust",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "upgrade by a non-admin",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    },
+    {
+      "case": "lock_code by a non-admin",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    },
+    {
+      "case": "admin locks the code",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "5e37fe349bd94856c821b33f0b52707e25b1113f75436ec486b84bd65cffe227"
+    },
+    {
+      "case": "code_locked is true",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "upgrade after lock_code",
+      "expected": "36",
+      "got": "36",
+      "status": "pass"
+    }
   ]
 }

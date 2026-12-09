@@ -1,16 +1,108 @@
 {
   "network": "testnet",
-  "vault": "CAT5JPUQQAM6QBAHVTJX642S5UN3DFS5BGF3INQCNIU4OBEW4Y33FRTP",
-  "operator": "GAY2UVW3IZZ2H53ENP5XMTHBYXF4IHXTLBWI4OSERK3UK7X66DKSN7GT",
-  "nonce": 0,
-  "checked_at": "2026-11-24T06:49:01Z",
-  "pass": 5,
+  "checked_at": "2026-12-09T14:32:11Z",
+  "vault": "CDN6LZEVNPUF5WF76WEASQUUUX7ILEYTO643PD7RNKROLN7XE2AIE2DP",
+  "operator": "GAZ7USGS3DGRXY6I44IFBVQUDJO23DK5TXP5P76IYVKB4KXFQ75JXFH3",
+  "admin": "GCVMSQERPE2AT3CM2VXIVSICT5VCNME3S5FAUEFJOLQU5DI7Z2KU5UP4",
+  "nonce": 9,
+  "pass": 16,
   "fail": 0,
   "cases": [
-    {"case":"unauthorized operator","expected":20,"got":20,"status":"pass"},
-    {"case":"nonce mismatch","expected":26,"got":26,"status":"pass"},
-    {"case":"deadline expired","expected":27,"got":27,"status":"pass"},
-    {"case":"token not allowed","expected":21,"got":21,"status":"pass"},
-    {"case":"router not allowed","expected":29,"got":29,"status":"pass"}
+    {
+      "case": "caller is not the operator",
+      "expected": "20",
+      "got": "20",
+      "status": "pass"
+    },
+    {
+      "case": "nonce mismatch",
+      "expected": "26",
+      "got": "26",
+      "status": "pass"
+    },
+    {
+      "case": "deadline in the past",
+      "expected": "27",
+      "got": "27",
+      "status": "pass"
+    },
+    {
+      "case": "token not in the allowlist",
+      "expected": "21",
+      "got": "21",
+      "status": "pass"
+    },
+    {
+      "case": "router not in the allowlist",
+      "expected": "29",
+      "got": "29",
+      "status": "pass"
+    },
+    {
+      "case": "trade above max_trade_size",
+      "expected": "22",
+      "got": "22",
+      "status": "pass"
+    },
+    {
+      "case": "trade of zero",
+      "expected": "22",
+      "got": "22",
+      "status": "pass"
+    },
+    {
+      "case": "trade of less than zero",
+      "expected": "22",
+      "got": "22",
+      "status": "pass"
+    },
+    {
+      "case": "pause by an address with no role",
+      "expected": "25",
+      "got": "25",
+      "status": "pass"
+    },
+    {
+      "case": "deposit over the cap",
+      "expected": "49",
+      "got": "49",
+      "status": "pass"
+    },
+    {
+      "case": "upgrade by a non-admin",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    },
+    {
+      "case": "lock_code by a non-admin",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    },
+    {
+      "case": "set_config by a non-admin",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    },
+    {
+      "case": "set_deposit_cap by a non-admin",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    },
+    {
+      "case": "propose_admin by a non-admin",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    },
+    {
+      "case": "set_operator by a non-admin",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass"
+    }
   ]
 }

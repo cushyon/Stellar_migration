@@ -1,114 +1,99 @@
 #!/usr/bin/env bash
-# Safeguard checks against a deployed vault on Stellar testnet.
+# Safeguard checks that need no state change, on any v4 vault.
 #
-# Each case calls execute_strategy with one broken input and expects one error code.
-# A reverted Soroban call changes no state, so the evidence is the answer of the network
-# to the simulation. stellar-cli does not submit a transaction whose simulation fails.
+# Each case is a simulation of one call with one broken input, or a call from an
+# address with no right to make it. The network must refuse it for that reason.
+# A reverted Soroban call changes no state, so nothing is sent. The script needs
+# no key of a role: it reads the operator and the admin from the vault and uses
+# their addresses as the source of a simulation.
 #
-# Usage:
-#   ./safeguard-checks/run_checks.sh                 # uses the values below
-#   VAULT=C... ROUTER=C... ./safeguard-checks/run_checks.sh
+# Usage: safeguard-checks/run_checks.sh, with these variables:
+#   NETWORK RPC_URL [STELLAR_BIN] [STELLAR_CONFIG_DIR] [REPORT]
+#   VAULT
+#   OUTSIDER_ID    identity of a funded account with no role in the vault
+#   OTHER_TOKEN    a token that is not in allowed_tokens
+#   OTHER_ROUTER   a contract that is not in allowed_routers
+#   UPGRADE_HASH   an uploaded wasm hash (optional; the default is the code of the vault)
 #
 # Error codes: 20 UnauthorizedOperator, 21 TokenNotAllowed, 22 TradeSizeExceeded,
-# 23 CooldownNotElapsed, 24 SlippageExceeded, 26 NonceMismatch, 27 DeadlineExpired,
-# 28 FloorBreached, 29 RouterNotAllowed, 40 OracleStale, 41 OracleDeviation, 43 SlippageCapExceeded.
+# 25 UnauthorizedGuardian, 26 NonceMismatch, 27 DeadlineExpired, 29 RouterNotAllowed,
+# 36 CodeLocked, 49 DepositCapExceeded.
 
-set -uo pipefail
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/stellar_calls.sh"
 
-NETWORK=${NETWORK:-testnet}
-VAULT=${VAULT:-CAT5JPUQQAM6QBAHVTJX642S5UN3DFS5BGF3INQCNIU4OBEW4Y33FRTP}
-SOURCE=${SOURCE:-cushion-deployer}
-OTHER_SOURCE=${OTHER_SOURCE:-cushion-tester}
-XLM=${XLM:-CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC}
-# A token outside the allowlist of the vault. This USDC wrapper carries the mainnet
-# issuer of Circle, which nobody can issue on testnet, so no vault allows it.
-OTHER_TOKEN=${OTHER_TOKEN:-CA2E53VHFZ6YSWQIEIPBXJQGT6VW3VKWWZO555XKRQXYJ63GEBJJGHY7}
-# An address that is not in the router allowlist. The cases before the router
-# check do not reach it, and the router case expects the refusal.
-ROUTER=${ROUTER:-$OTHER_TOKEN}
+need VAULT OUTSIDER_ID OTHER_TOKEN OTHER_ROUTER
 REPORT=${REPORT:-safeguard-checks/report_live.json}
+READER=$OUTSIDER_ID
+net_init
 
-OPERATOR=$(stellar keys address "$SOURCE")
-FAR_FUTURE=9999999999
-PAST=1
-
-pass_count=0
-fail_count=0
-entries=()
-
-# run_case <name> <expected code> <source identity> <execute_strategy args...>
-run_case() {
-  local name=$1 expected=$2 source=$3
-  shift 3
-  local out code status
-  out=$(stellar contract invoke --send=no --id "$VAULT" --source "$source" --network "$NETWORK" \
-        -- execute_strategy "$@" 2>&1)
-  code=$(printf '%s' "$out" | grep -o 'Error(Contract, #[0-9]*)' | head -1 | grep -o '[0-9]\+')
-  if [ "$code" = "$expected" ]; then
-    status=pass
-    pass_count=$((pass_count + 1))
-  else
-    status=fail
-    fail_count=$((fail_count + 1))
-  fi
-  printf '%-28s expected #%-3s got #%-4s %s\n' "$name" "$expected" "${code:-none}" "$status"
-  entries+=("{\"case\":\"$name\",\"expected\":$expected,\"got\":${code:-null},\"status\":\"$status\"}")
-}
-
-echo "Vault:    $VAULT"
-echo "Network:  $NETWORK"
-echo "Operator: $OPERATOR"
-nonce=$(stellar contract invoke --send=no --id "$VAULT" --source "$SOURCE" --network "$NETWORK" -- get_nonce 2>/dev/null | tr -d '"')
-echo "Nonce:    $nonce"
-echo
-
-# 1. A caller that is not the operator (checked first, before every other rule).
-if stellar keys address "$OTHER_SOURCE" >/dev/null 2>&1; then
-  other=$(stellar keys address "$OTHER_SOURCE")
-  run_case "unauthorized operator" 20 "$OTHER_SOURCE" \
-    --operator "$other" --router "$ROUTER" --token_in "$XLM" --token_out "$XLM" \
-    --amount_in 1000000000 --min_amount_out 1 --nonce "$nonce" --deadline "$FAR_FUTURE" --path '[]'
+OUTSIDER=$(addr "$OUTSIDER_ID")
+OPERATOR=$(value "$VAULT" get_operator)
+ADMIN=$(value "$VAULT" get_admin)
+CONFIG=$(json_value "$VAULT" get_config)
+BASE=$(value "$VAULT" asset)
+SAFE=$(jq -r .safe_asset <<<"$CONFIG")
+ROUTER=$(jq -r '.allowed_routers[0] // empty' <<<"$CONFIG")
+MAX=$(jq -r .max_trade_size <<<"$CONFIG")
+[ -n "$ROUTER" ] || die "the vault has no router"
+if jq -e --arg r "$OTHER_ROUTER" '.allowed_routers | index($r)' <<<"$CONFIG" >/dev/null; then die "OTHER_ROUTER is in allowed_routers"; fi
+if jq -e --arg t "$OTHER_TOKEN" '.allowed_tokens | index($t)' <<<"$CONFIG" >/dev/null; then die "OTHER_TOKEN is in allowed_tokens"; fi
+N=$(value "$VAULT" get_nonce)
+if [ -n "${UPGRADE_HASH:-}" ]; then
+  HASH=$UPGRADE_HASH
 else
-  echo "unauthorized operator     skipped: identity $OTHER_SOURCE does not exist"
+  tmp=$(mktemp)
+  cli contract fetch --id "$VAULT" --out-file "$tmp" >/dev/null 2>&1 || die "cannot fetch the code of $VAULT"
+  HASH=$(shasum -a 256 "$tmp" | cut -d' ' -f1)
+  rm -f "$tmp"
 fi
 
-# 2. Replay protection: a nonce that is not the stored one.
-run_case "nonce mismatch" 26 "$SOURCE" \
-  --operator "$OPERATOR" --router "$ROUTER" --token_in "$XLM" --token_out "$XLM" \
-  --amount_in 1000000000 --min_amount_out 1 --nonce 99 --deadline "$FAR_FUTURE" --path '[]'
-
-# 3. A deadline in the past.
-run_case "deadline expired" 27 "$SOURCE" \
-  --operator "$OPERATOR" --router "$ROUTER" --token_in "$XLM" --token_out "$XLM" \
-  --amount_in 1000000000 --min_amount_out 1 --nonce "$nonce" --deadline "$PAST" --path '[]'
-
-# 4. A token that the allowlist does not contain.
-run_case "token not allowed" 21 "$SOURCE" \
-  --operator "$OPERATOR" --router "$ROUTER" --token_in "$OTHER_TOKEN" --token_out "$XLM" \
-  --amount_in 1000000000 --min_amount_out 1 --nonce "$nonce" --deadline "$FAR_FUTURE" --path '[]'
-
-# 5. A router that the venue allowlist does not contain.
-run_case "router not allowed" 29 "$SOURCE" \
-  --operator "$OPERATOR" --router "$ROUTER" --token_in "$XLM" --token_out "$XLM" \
-  --amount_in 1000000000 --min_amount_out 1 --nonce "$nonce" --deadline "$FAR_FUTURE" --path '[]'
-
+echo "Vault:    $VAULT"
+echo "Operator: $OPERATOR   Admin: $ADMIN   Nonce: $N"
 echo
-echo "pass: $pass_count  fail: $fail_count"
 
-mkdir -p "$(dirname "$REPORT")"
-{
-  printf '{\n  "network": "%s",\n  "vault": "%s",\n  "operator": "%s",\n  "nonce": %s,\n' \
-    "$NETWORK" "$VAULT" "$OPERATOR" "${nonce:-null}"
-  printf '  "checked_at": "%s",\n  "pass": %s,\n  "fail": %s,\n  "cases": [\n    ' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pass_count" "$fail_count"
-  local_first=1
-  for e in "${entries[@]}"; do
-    [ $local_first -eq 1 ] || printf ',\n    '
-    printf '%s' "$e"
-    local_first=0
-  done
-  printf '\n  ]\n}\n'
-} > "$REPORT"
-echo "report: $REPORT"
+trade() { # name, code, source, operator, router, token_in, token_out, amount, nonce, deadline
+  expect_code "$1" "$2" "$VAULT" "$3" execute_strategy --operator "$4" --router "$5" \
+    --token_in "$6" --token_out "$7" --amount_in="$8" --min_amount_out 1 --nonce "$9" \
+    --deadline "${10}" --path '[]'
+}
 
-[ "$fail_count" -eq 0 ]
+trade "caller is not the operator" 20 "$OUTSIDER" "$OUTSIDER" "$ROUTER" "$BASE" "$SAFE" 10000000 "$N" "$FAR"
+trade "nonce mismatch" 26 "$OPERATOR" "$OPERATOR" "$ROUTER" "$BASE" "$SAFE" 10000000 $((N + 99)) "$FAR"
+trade "deadline in the past" 27 "$OPERATOR" "$OPERATOR" "$ROUTER" "$BASE" "$SAFE" 10000000 "$N" 1
+trade "token not in the allowlist" 21 "$OPERATOR" "$OPERATOR" "$ROUTER" "$OTHER_TOKEN" "$SAFE" 10000000 "$N" "$FAR"
+trade "router not in the allowlist" 29 "$OPERATOR" "$OPERATOR" "$OTHER_ROUTER" "$BASE" "$SAFE" 10000000 "$N" "$FAR"
+trade "trade above max_trade_size" 22 "$OPERATOR" "$OPERATOR" "$ROUTER" "$BASE" "$SAFE" "$(calc "$MAX + 1")" "$N" "$FAR"
+trade "trade of zero" 22 "$OPERATOR" "$OPERATOR" "$ROUTER" "$BASE" "$SAFE" 0 "$N" "$FAR"
+trade "trade of less than zero" 22 "$OPERATOR" "$OPERATOR" "$ROUTER" "$BASE" "$SAFE" -1 "$N" "$FAR"
+expect_code "pause by an address with no role" 25 "$VAULT" "$OUTSIDER" pause --caller "$OUTSIDER"
+
+# Deposit over the cap. A pause (1000) or a stop (44) comes first, so the case
+# runs only when the vault takes deposits.
+if [ "$(value "$VAULT" paused)" = true ] || [ "$(value "$VAULT" strategy_stopped)" = true ]; then
+  echo "skip deposit over the cap: the vault is paused or stopped"
+else
+  room=$(value "$VAULT" max_deposit --receiver "$OUTSIDER")
+  expect_code "deposit over the cap" 49 "$VAULT" "$OUTSIDER" deposit --from "$OUTSIDER" \
+    --assets "$(calc "$room + 1")" --receiver "$OUTSIDER"
+fi
+
+# Admin calls from an address with no role. The control is the admin address:
+# the same call with its signature is not refused for authorization.
+# The auth check needs a simulation in record mode first. On a locked vault that
+# simulation stops with 36, so the case then checks the lock and not the signature.
+if [ "$(value "$VAULT" code_locked)" = true ]; then
+  expect_code "upgrade on a locked vault" 36 "$VAULT" "$OUTSIDER" upgrade --new_wasm_hash "$HASH"
+  expect_code "lock_code on a locked vault" 36 "$VAULT" "$OUTSIDER" lock_code
+else
+  expect_auth "upgrade by a non-admin" "$VAULT" "$OUTSIDER_ID" "$ADMIN" upgrade --new_wasm_hash "$HASH"
+  expect_auth "lock_code by a non-admin" "$VAULT" "$OUTSIDER_ID" "$ADMIN" lock_code
+fi
+expect_auth "set_config by a non-admin" "$VAULT" "$OUTSIDER_ID" "$ADMIN" set_config --config "$CONFIG"
+expect_auth "set_deposit_cap by a non-admin" "$VAULT" "$OUTSIDER_ID" "$ADMIN" set_deposit_cap --cap "$(value "$VAULT" get_deposit_cap)"
+expect_auth "propose_admin by a non-admin" "$VAULT" "$OUTSIDER_ID" "$ADMIN" propose_admin --new_admin "$OUTSIDER"
+expect_auth "set_operator by a non-admin" "$VAULT" "$OUTSIDER_ID" "$ADMIN" set_operator --new_operator "$OUTSIDER"
+
+finish "$(jq -c -n --arg v "$VAULT" --arg o "$OPERATOR" --arg a "$ADMIN" --argjson n "$N" \
+  '{vault: $v, operator: $o, admin: $a, nonce: $n}')"

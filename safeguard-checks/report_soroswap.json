@@ -1,16 +1,161 @@
 {
   "network": "testnet",
-  "vault": "CD6LYP5LKO27USXHLEZU7MCOWKG7J4C25HMVJOUEXVIZ74UAW27OTLMH",
-  "adapter": "CDPKUYNWPDELEVXGYA63WI7IPK3RCKPED77PEQWVRQSXKNFYHBD2YAR6",
-  "soroswap_router": "CCJUD55AG6W5HAI5LRVNKAE5WDP5XGZBUDS5WNTIVDU7O264UZZE7BRD",
-  "pair": "CDVAIOYHCD4RUSLQNVFI7RIZBFT2JZMJWM4RTOLQZQXL4QAVXU5RFKDB",
-  "pair_reserves": ["380616993876","2093160169789"],
-  "oracle_price_usdc_in_xlm": "461329900033945",
-  "max_slippage_bps": 500,
-  "checked_at": "2026-09-27T19:13:27Z",
+  "checked_at": "2026-12-09T14:51:45Z",
+  "vault": "CDN6LZEVNPUF5WF76WEASQUUUX7ILEYTO643PD7RNKROLN7XE2AIE2DP",
+  "adapter": "CC5FIE4IVZV45L7JDXO346QTG22IK74EEECNWUNY7JGRQHF3EZI2YNAY",
+  "router": "CCJUD55AG6W5HAI5LRVNKAE5WDP5XGZBUDS5WNTIVDU7O264UZZE7BRD",
+  "pair": "CDLUZ6OVLAGIYUVXVSEJSLVSUY4CGIIEJAX7HJ6SM7QQ5CCG2BSEHK2L",
+  "pair_gap_bps_before": 129,
+  "refused_sale": {
+    "amount_in": "493141494",
+    "pair_estimate": "58666742"
+  },
+  "trades": [
+    {
+      "trade": "sell base for safe",
+      "transaction": "c90be5d6ae3b3145a8b2f4b3116e37d8ae2fe14ec1532bb9e9057ded1c9c05e2",
+      "amount_in": "100000000",
+      "amount_out": "12364586",
+      "pair_estimate": "12364586"
+    },
+    {
+      "trade": "buy base with safe",
+      "transaction": "c1696b8a8906cbbe829c2fb4dc85a360ca1d4ae733ededef6949e751b9c69fd1",
+      "amount_in": "6182293",
+      "amount_out": "49952645",
+      "pair_estimate": "49952645"
+    }
+  ],
+  "pass": 21,
+  "fail": 0,
   "cases": [
-    {"case":"buy USDC above the oracle price","expected":"refused with 43","observed":"error 43"},
-    {"case":"sell 1 USDC for XLM","expected":"executed onchain","observed":"ed14b54e1a6322ce5b112dabc1ab3f314235df55e6b3f3bf9ad394cd7d1fcf08 (+5.4838 XLM)"},
-    {"case":"NAV follows the trade","expected":"NAV rises with the fill","observed":"633257244 -> 641962168"}
+    {
+      "case": "large sale moves the pair past the oracle cap",
+      "expected": "43",
+      "got": "43",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: trade sent",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "c90be5d6ae3b3145a8b2f4b3116e37d8ae2fe14ec1532bb9e9057ded1c9c05e2"
+    },
+    {
+      "case": "sell base for safe: nonce moves by one",
+      "expected": "12",
+      "got": "12",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: vault pays amount_in",
+      "expected": "100000000",
+      "got": "100000000",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: vault output equals the event amount_out",
+      "expected": "12364586",
+      "got": "12364586",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: output meets the operator minimum",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: output meets the oracle cap",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: pair input reserve grows by amount_in",
+      "expected": "100000000",
+      "got": "100000000",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: pair output reserve falls by the output",
+      "expected": "12364586",
+      "got": "12364586",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: adapter holds no base",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: adapter holds no safe asset",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: trade sent",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "c1696b8a8906cbbe829c2fb4dc85a360ca1d4ae733ededef6949e751b9c69fd1"
+    },
+    {
+      "case": "buy base with safe: nonce moves by one",
+      "expected": "13",
+      "got": "13",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: vault pays amount_in",
+      "expected": "6182293",
+      "got": "6182293",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: vault output equals the event amount_out",
+      "expected": "49952645",
+      "got": "49952645",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: output meets the operator minimum",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: output meets the oracle cap",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: pair input reserve grows by amount_in",
+      "expected": "6182293",
+      "got": "6182293",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: pair output reserve falls by the output",
+      "expected": "49952645",
+      "got": "49952645",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: adapter holds no base",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: adapter holds no safe asset",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    }
   ]
 }

@@ -1,0 +1,68 @@
+{
+  "_about": "Testnet vault for the staged safeguard scenarios (safeguard-checks/run_scenarios.sh). Test oracle and test router, a short restart_delay, a third token TST of a throwaway issuer. The deployer is the admin: testnet only. No secret in this file. Each value of vault.config, vault.deposit_cap, seed_deposit.amount and of the test quotes is a PARAM: risk parameter, set per deployment.",
+  "network": "testnet",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "rpc_url": "https://soroban-testnet.stellar.org",
+  "wasm_dir": "target/wasm32v1-none/release",
+  "test_router": {
+    "_market": "XLM is the base, the test USDC is the risky side of the test router. 10000 bps: 1 XLM for 1 USDC, as the test quotes below.",
+    "market": {
+      "base": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "risky": "CCGOHBOQ7IUMOCK4GZKZXFIQ6UY53USCCZ3CB65SHRYF24SKM7JYJ2BT",
+      "price_bps": 10000,
+      "slippage_bps": 0
+    }
+  },
+  "test_oracle": {
+    "_quotes": "USD prices with 14 decimals, as Reflector. 1.0 for each symbol, with a history at the same price.",
+    "default_quote": { "price": "100000000000000", "age": 0, "history": "100000000000000" },
+    "symbol_quotes": {
+      "XLM": { "price": "100000000000000", "age": 0, "history": "100000000000000" },
+      "USDC": { "price": "100000000000000", "age": 0, "history": "100000000000000" },
+      "TST": { "price": "100000000000000", "age": 0, "history": "100000000000000" }
+    }
+  },
+  "vault": {
+    "admin": "GAJZO5BNNTRRKCVXPARQLSEEC2CZO42MJYRHT7G6ATU5RLE2Q3PHAC3E",
+    "operator": "GAZ7USGS3DGRXY6I44IFBVQUDJO23DK5TXP5P76IYVKB4KXFQ75JXFH3",
+    "guardian": "GDIJE3BHG3KSXEUE4SCNBAH5SP22FS6NVNHF5X4T5HP3HRFJ7UFJSH5W",
+    "fee_recipient": "GBOZEGWLYAAD3H4AZU5LLYJYZSITIMUI6MPXQGNUJRKOHENVZWU7GCUL",
+    "asset": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "name": "Cushion XLM Vault v4 staged checks",
+    "symbol": "cXLMs",
+    "_config": "PARAM: risk parameter, set per deployment. restart_delay is short (120 s) for the staged restart scenario.",
+    "config": {
+      "max_trade_size": "1000000000",
+      "cooldown_period": 0,
+      "allowed_tokens": [
+        "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+        "CCGOHBOQ7IUMOCK4GZKZXFIQ6UY53USCCZ3CB65SHRYF24SKM7JYJ2BT",
+        "CCTHBDAKSBY2I7VQZAHLX3SYDAJWYJ57GBF4HWQUSWV4N6RDRIEVPI7J"
+      ],
+      "allowed_routers": ["@test_router"],
+      "max_slippage_bps": 100,
+      "safe_asset": "CCGOHBOQ7IUMOCK4GZKZXFIQ6UY53USCCZ3CB65SHRYF24SKM7JYJ2BT",
+      "floor_bps": 6000,
+      "lockin_bps": 1900,
+      "restart_delay": 120,
+      "reflector_id": "@test_oracle",
+      "asset_symbols": {
+        "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC": "XLM",
+        "CCGOHBOQ7IUMOCK4GZKZXFIQ6UY53USCCZ3CB65SHRYF24SKM7JYJ2BT": "USDC",
+        "CCTHBDAKSBY2I7VQZAHLX3SYDAJWYJ57GBF4HWQUSWV4N6RDRIEVPI7J": "TST"
+      },
+      "deviation_bps": 500,
+      "staleness": 900,
+      "decimals_offset": 3,
+      "mgmt_fee_bps": 0,
+      "perf_fee_bps": 0,
+      "entry_fee_bps": 30
+    },
+    "deposit_cap": "1000000000000"
+  },
+  "seed_deposit": {
+    "amount": "1000000000",
+    "receiver": "GBOZEGWLYAAD3H4AZU5LLYJYZSITIMUI6MPXQGNUJRKOHENVZWU7GCUL"
+  },
+  "admin_steps": ["start_epoch"]
+}

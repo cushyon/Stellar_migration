@@ -1,122 +1,135 @@
 #!/usr/bin/env bash
-# Trade on Soroswap through the vault, on Stellar testnet.
+# One real trade in each direction through the Soroswap adapter, and one trade
+# that the oracle cap of the vault must refuse.
 #
-# It proves two things at once:
-#  - the vault can execute a real DEX trade through the adapter, under its own rules;
-#  - the oracle slippage cap refuses a trade when the pool price is far from the feed.
+# Case 1 simulates a sale that is too large for the pair: its price impact puts
+# the output under the oracle cap, so the vault must refuse it with 43. Trade 2
+# sells the base asset for the safe asset. Trade 3 buys the base asset back with
+# half of the output. After each sent trade the script checks the nonce, the
+# balance moves of the vault, the strategy event, the pair reserves, and that the
+# adapter holds nothing.
 #
-# The testnet pool sits about 20% away from the Reflector price, so on this network
-# the two directions are not symmetric: selling USDC into the pool is favourable and
-# passes, buying USDC is unfavourable and the vault refuses it with error 43. On a
-# market where the pool tracks the feed, both directions pass.
+# The pair price must be near the oracle price. The script stops first when the
+# pair is too far from the feed.
 #
-# It must NOT run on the product vault: it changes the config of the test vault.
-#
-# Usage: ./safeguard-checks/run_soroswap.sh
+# Usage: safeguard-checks/run_soroswap.sh, with these variables:
+#   NETWORK RPC_URL [STELLAR_BIN] [STELLAR_CONFIG_DIR] [REPORT]
+#   VAULT ADAPTER OPERATOR_ID READER_ID
+#   SELL_AMOUNT        base units for trade 2 (optional)
+#   REFUSE_RESERVE_BPS size of case 1, bps of the base reserve of the pair (optional)
+#   MIN_OUT_BPS        operator minimum, bps of the pair estimate (optional)
 
-set -uo pipefail
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/stellar_calls.sh"
 
-NETWORK=${NETWORK:-testnet}
-SOURCE=${SOURCE:-cushion-deployer}
-VAULT=${VAULT:-CD6LYP5LKO27USXHLEZU7MCOWKG7J4C25HMVJOUEXVIZ74UAW27OTLMH}
-ADAPTER=${ADAPTER:-CCGOV33LSUL532CMG5BOTJFANJ3STUKWOLBMYXRWIL2EDDUKJNASSPKZ}
-# Soroswap testnet, from public/testnet.contracts.json of soroswap/core (2026-09-27).
-SOROSWAP_ROUTER=${SOROSWAP_ROUTER:-CCJUD55AG6W5HAI5LRVNKAE5WDP5XGZBUDS5WNTIVDU7O264UZZE7BRD}
-XLM=${XLM:-CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC}
-# Soroswap's testnet USDC, from public/tokens.json. Not the USDC of the product vault.
-USDC=${USDC:-CB3TLW74NBIOT3BUWOZ3TUM6RFDF6A4GVIRUQRQZABG5KPOUL4JJOV2F}
-REFLECTOR=${REFLECTOR:-CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63}
+need VAULT ADAPTER OPERATOR_ID READER_ID
 REPORT=${REPORT:-safeguard-checks/report_soroswap.json}
+READER=$READER_ID
+SELL_AMOUNT=${SELL_AMOUNT:-100000000}         # PARAM: risk parameter, set per deployment (10 XLM)
+REFUSE_RESERVE_BPS=${REFUSE_RESERVE_BPS:-500} # PARAM: risk parameter, set per deployment (5 % of the reserve)
+MIN_OUT_BPS=${MIN_OUT_BPS:-9900}              # PARAM: risk parameter, set per deployment (operator minimum)
+net_init
 
-SELL_AMOUNT=${SELL_AMOUNT:-10000000} # 1 USDC (7 decimals)
-BUY_AMOUNT=${BUY_AMOUNT:-30000000} # 3 XLM, for the refused direction
-MAX_SLIPPAGE_BPS=${MAX_SLIPPAGE_BPS:-500}
+OPERATOR=$(addr "$OPERATOR_ID")
+[ "$(value "$VAULT" get_operator)" = "$OPERATOR" ] || die "OPERATOR_ID is not the operator of $VAULT"
+CONFIG=$(json_value "$VAULT" get_config)
+jq -e --arg a "$ADAPTER" '.allowed_routers | index($a)' <<<"$CONFIG" >/dev/null || die "ADAPTER is not in allowed_routers"
+BASE=$(value "$VAULT" asset)
+SAFE=$(jq -r .safe_asset <<<"$CONFIG")
+CAP_BPS=$(jq -r .max_slippage_bps <<<"$CONFIG")
+COOLDOWN=$(jq -r .cooldown_period <<<"$CONFIG")
+MAX_TRADE=$(jq -r .max_trade_size <<<"$CONFIG")
+ROUTER=$(value "$ADAPTER" router)
+PAIR=$(value "$(value "$ROUTER" get_factory)" get_pair --token_a "$BASE" --token_b "$SAFE")
+TOKEN0=$(value "$PAIR" token_0)
+ONE=100000000000000
 
-OPERATOR=$(stellar keys address "$SOURCE")
-entries=()
-
-inv() { stellar contract invoke --send=no --id "$1" --source "$SOURCE" --network "$NETWORK" -- "${@:2}" 2>&1; }
-send() { stellar contract invoke --id "$1" --source "$SOURCE" --network "$NETWORK" -- "${@:2}" 2>&1; }
-value() { printf '%s' "$1" | tail -1 | tr -d '"'; }
-code_of() { printf '%s' "$1" | grep -o 'Error(Contract, #[0-9]*)' | head -1 | grep -o '[0-9]\+'; }
-
-report() { # name, expected, observed
-  printf '%-34s %-26s %s\n' "$1" "$2" "$3"
-  entries+=("{\"case\":\"$1\",\"expected\":\"$2\",\"observed\":\"$3\"}")
+bal() { value "$1" balance --id "$2"; }
+# Reserve of one token in the pair.
+reserve() {
+  local r
+  r=$(json_value "$PAIR" get_reserves)
+  if [ "$1" = "$TOKEN0" ]; then jq -r '.[0]' <<<"$r"; else jq -r '.[1]' <<<"$r"; fi
 }
-
-# The safe asset of this vault is the test token TST (the epoch floor is
-# measured in it, and it cannot change while the epoch is live), so it stays in
-# the allowlist. USDC trades change the risk both ways here.
-TST=${TST:-CAJGMOESC4BH7LZ2NMPZVUKO7WWOWIXD7SHEW5QZYDWOL226ZIYJQ5ZG}
-TEST_ROUTER=${TEST_ROUTER:-CBQRVMZNNISIVHHUPY4SMTMPCF3QZSW6JGNHB2REZ3EBY5Q7ZBRGVIL4}
-config() { # $1 = max slippage bps, $2 = cooldown
-  echo "{\"max_trade_size\":\"300000000\",\"cooldown_period\":${2:-0},\"allowed_tokens\":[\"$XLM\",\"$TST\",\"$USDC\"],\"allowed_routers\":[\"$TEST_ROUTER\",\"$ADAPTER\"],\"max_slippage_bps\":$1,\"safe_asset\":\"$TST\",\"floor_bps\":6000,\"lockin_bps\":1900,\"reflector_id\":\"$REFLECTOR\",\"asset_symbols\":{\"$XLM\":\"XLM\",\"$TST\":\"XLM\",\"$USDC\":\"USDC\"},\"deviation_bps\":500,\"staleness\":1800,\"decimals_offset\":3,\"mgmt_fee_bps\":0,\"perf_fee_bps\":0}"
+estimate() { json_value "$ROUTER" router_get_amounts_out --amount_in "$3" --path "[\"$1\",\"$2\"]" | jq -r '.[-1]'; }
+SAFE_PRICE=$(value "$VAULT" safe_price --asset "$SAFE")
+fair_out() { # token_in, amount
+  if [ "$1" = "$BASE" ]; then calc "$2 * $ONE / $SAFE_PRICE"; else calc "$2 * $SAFE_PRICE / $ONE"; fi
 }
+cap_line() { calc "$1 * (10000 - $CAP_BPS) / 10000"; }
+yes_no() { if [ "$(calc "$1")" = 1 ]; then echo true; else echo false; fi; }
 
-strategy() { # token_in, token_out, amount_in, min_out
-  send "$VAULT" execute_strategy --operator "$OPERATOR" --router "$ADAPTER" \
-    --token_in "$1" --token_out "$2" --amount_in "$3" --min_amount_out "$4" \
-    --nonce "$(value "$(inv "$VAULT" get_nonce)")" --deadline 9999999999 --path '[]'
-}
-
-echo "Vault:   $VAULT (test vault)"
-echo "Adapter: $ADAPTER -> Soroswap router $SOROSWAP_ROUTER"
-
-# The pool and the feed, side by side.
-pair=$(value "$(inv "$(value "$(inv "$SOROSWAP_ROUTER" get_factory)")" get_pair --token_a "$XLM" --token_b "$USDC")")
-reserves=$(inv "$pair" get_reserves | tail -1)
-send "$VAULT" set_config --config "$(config "$MAX_SLIPPAGE_BPS")" >/dev/null
-# Under the value floor, the sale of USDC for XLM adds risk: it needs a live epoch
-# that is not stopped. A stress run leaves the test vault stopped and without XLM,
-# so start a new epoch and put back the XLM that the refused direction sells.
-if [ "$(value "$(inv "$VAULT" strategy_stopped)")" = "true" ]; then send "$VAULT" start_epoch >/dev/null; fi
-if [ "$(value "$(inv "$XLM" balance --id "$VAULT")")" -lt "$BUY_AMOUNT" ]; then
-  send "$VAULT" deposit --from "$OPERATOR" --assets "$BUY_AMOUNT" --receiver "$OPERATOR" >/dev/null
-fi
-oracle_price=$(value "$(inv "$VAULT" safe_price --asset "$USDC")")
-echo "Pair:    $pair reserves $reserves"
-echo "Oracle:  1 USDC = $(awk -v p="$oracle_price" 'BEGIN { printf "%.4f", p / 100000000000000 }') XLM"
+echo "Vault:   $VAULT"
+echo "Adapter: $ADAPTER -> router $ROUTER, pair $PAIR"
+echo "Oracle:  1 safe unit = $(calc "scale=7; $SAFE_PRICE / $ONE") base units; cap $CAP_BPS bps"
+est=$(estimate "$BASE" "$SAFE" "$SELL_AMOUNT")
+fair=$(fair_out "$BASE" "$SELL_AMOUNT")
+GAP_BPS=$(calc "($fair - $est) * 10000 / $fair")
+echo "Pair:    $SELL_AMOUNT base gives $est safe; the oracle gives $fair ($GAP_BPS bps under)"
+[ "$(calc "$GAP_BPS < $CAP_BPS - 20")" = 1 ] || die "the pair is $GAP_BPS bps under the feed for this size: align the pair first"
 echo
 
-# --- 1. The unfavourable direction must be refused ------------------------
-out=$(inv "$VAULT" execute_strategy --operator "$OPERATOR" --router "$ADAPTER" \
-  --token_in "$XLM" --token_out "$USDC" --amount_in "$BUY_AMOUNT" --min_amount_out 1 \
-  --nonce "$(value "$(inv "$VAULT" get_nonce)")" --deadline 9999999999 --path '[]')
-report "buy USDC above the oracle price" "refused with 43" "error $(code_of "$out" || echo none)"
-
-# --- 2. Make sure the vault holds USDC to sell ----------------------------
-held=$(value "$(inv "$USDC" balance --id "$VAULT")")
-if [ "$held" -lt "$SELL_AMOUNT" ]; then
-  # Buy USDC on Soroswap with the operator account, then send it to the vault.
-  send "$SOROSWAP_ROUTER" swap_exact_tokens_for_tokens --amount_in 200000000 --amount_out_min 1 \
-    --path "[\"$XLM\",\"$USDC\"]" --to "$OPERATOR" --deadline 9999999999 >/dev/null
-  send "$USDC" transfer --from "$OPERATOR" --to "$VAULT" --amount "$SELL_AMOUNT" >/dev/null
+# A trade of an earlier run can still hold the cooldown. The wait has a bound.
+sim "$VAULT" "$OPERATOR_ID" execute_strategy --operator "$OPERATOR" --router "$ADAPTER" --token_in "$BASE" \
+  --token_out "$SAFE" --amount_in 1 --min_amount_out 0 --nonce "$(value "$VAULT" get_nonce)" --deadline "$FAR" --path '[]'
+if [ "$SIM_RESULT" = 23 ] && [ "$COOLDOWN" -le 3600 ]; then
+  note "cooldown of an earlier trade: wait $((COOLDOWN + 6)) s"
+  sleep $((COOLDOWN + 6))
 fi
 
-# --- 3. The favourable direction must pass --------------------------------
-nav_before=$(value "$(inv "$VAULT" total_assets)")
-xlm_before=$(value "$(inv "$XLM" balance --id "$VAULT")")
-out=$(strategy "$USDC" "$XLM" "$SELL_AMOUNT" 40000000)
-hash=$(printf '%s' "$out" | grep -o 'tx/[0-9a-f]\{64\}' | head -1 | cut -d/ -f2)
-nav_after=$(value "$(inv "$VAULT" total_assets)")
-xlm_after=$(value "$(inv "$XLM" balance --id "$VAULT")")
-received=$(( xlm_after - xlm_before ))
-report "sell 1 USDC for XLM" "executed onchain" "${hash:-no hash} (+$(awk -v r="$received" 'BEGIN { printf "%.4f", r / 10000000 }') XLM)"
-report "NAV follows the trade" "NAV rises with the fill" "$nav_before -> $nav_after"
+# Case 1: a sale that moves the pair price past the oracle cap.
+BIG=$(calc "$(reserve "$BASE") * $REFUSE_RESERVE_BPS / 10000")
+[ "$(calc "$BIG <= $MAX_TRADE && $BIG <= $(bal "$BASE" "$VAULT")")" = 1 ] || die "case 1 needs $BIG base units: over max_trade_size or the vault balance"
+big_est=$(estimate "$BASE" "$SAFE" "$BIG")
+[ "$(calc "$big_est < $(cap_line "$(fair_out "$BASE" "$BIG")")")" = 1 ] ||
+  die "a sale of $BIG gives $big_est, still over the oracle cap: raise REFUSE_RESERVE_BPS"
+expect_code "large sale moves the pair past the oracle cap" 43 "$VAULT" "$OPERATOR_ID" execute_strategy \
+  --operator "$OPERATOR" --router "$ADAPTER" --token_in "$BASE" --token_out "$SAFE" --amount_in "$BIG" \
+  --min_amount_out 1 --nonce "$(value "$VAULT" get_nonce)" --deadline "$FAR" --path '[]'
 
-send "$VAULT" set_config --config "$(config 100 300)" >/dev/null
+RESULTS='[]'
+LAST_OUT=0
+one_trade() { # label, token_in, token_out, amount
+  local label=$1 tin=$2 tout=$3 amount=$4 est min n vin vout rin rout ev got aout hash
+  est=$(estimate "$tin" "$tout" "$amount")
+  min=$(calc "$est * $MIN_OUT_BPS / 10000")
+  n=$(value "$VAULT" get_nonce)
+  vin=$(bal "$tin" "$VAULT"); vout=$(bal "$tout" "$VAULT")
+  rin=$(reserve "$tin"); rout=$(reserve "$tout")
+  expect_sent "$label: trade sent" "$VAULT" "$OPERATOR_ID" execute_strategy --operator "$OPERATOR" \
+    --router "$ADAPTER" --token_in "$tin" --token_out "$tout" --amount_in "$amount" \
+    --min_amount_out "$min" --nonce "$n" --deadline "$FAR" --path '[]'
+  hash=$LAST_TX
+  [ "$SEND_RESULT" = ok ] || return 0
+  ev=$(tx_events "$hash" "$VAULT")
+  got=$(jq -r '[.[] | select(.[0][0] == "strategy")] | .[0][1].vec[4].i128 // "missing"' <<<"$ev")
+  aout=$(calc "$(bal "$tout" "$VAULT") - $vout")
+  expect_eq "$label: nonce moves by one" "$((n + 1))" "$(value "$VAULT" get_nonce)"
+  expect_eq "$label: vault pays amount_in" "$amount" "$(calc "$vin - $(bal "$tin" "$VAULT")")"
+  expect_eq "$label: vault output equals the event amount_out" "$got" "$aout"
+  expect_eq "$label: output meets the operator minimum" true "$(yes_no "$aout >= $min")"
+  expect_eq "$label: output meets the oracle cap" true "$(yes_no "$aout >= $(cap_line "$(fair_out "$tin" "$amount")")")"
+  expect_eq "$label: pair input reserve grows by amount_in" "$amount" "$(calc "$(reserve "$tin") - $rin")"
+  expect_eq "$label: pair output reserve falls by the output" "$aout" "$(calc "$rout - $(reserve "$tout")")"
+  expect_eq "$label: adapter holds no base" 0 "$(bal "$BASE" "$ADAPTER")"
+  expect_eq "$label: adapter holds no safe asset" 0 "$(bal "$SAFE" "$ADAPTER")"
+  RESULTS=$(jq -c --arg l "$label" --arg h "$hash" --arg i "$amount" --arg o "$aout" --arg e "$est" \
+    '. + [{trade: $l, transaction: $h, amount_in: $i, amount_out: $o, pair_estimate: $e}]' <<<"$RESULTS")
+  LAST_OUT=$aout
+}
 
-echo
-mkdir -p "$(dirname "$REPORT")"
-{
-  printf '{\n  "network": "%s",\n  "vault": "%s",\n  "adapter": "%s",\n  "soroswap_router": "%s",\n  "pair": "%s",\n' \
-    "$NETWORK" "$VAULT" "$ADAPTER" "$SOROSWAP_ROUTER" "$pair"
-  printf '  "pair_reserves": %s,\n  "oracle_price_usdc_in_xlm": "%s",\n  "max_slippage_bps": %s,\n' \
-    "$reserves" "$oracle_price" "$MAX_SLIPPAGE_BPS"
-  printf '  "checked_at": "%s",\n  "cases": [\n    ' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  first=1
-  for e in "${entries[@]}"; do [ $first -eq 1 ] || printf ',\n    '; printf '%s' "$e"; first=0; done
-  printf '\n  ]\n}\n'
-} > "$REPORT"
-echo "report: $REPORT"
+one_trade "sell base for safe" "$BASE" "$SAFE" "$SELL_AMOUNT"
+BUY=$(calc "$LAST_OUT / 2")
+if [ "$(calc "$BUY > 0")" = 1 ]; then
+  # The cooldown of the vault runs from the last trade. The wait has a bound.
+  if [ "$COOLDOWN" -gt 0 ] && [ "$COOLDOWN" -le 3600 ]; then sleep $((COOLDOWN + 6)); fi
+  one_trade "buy base with safe" "$SAFE" "$BASE" "$BUY"
+else
+  record "buy base with safe" "a trade" "no output from the sale"
+fi
+
+finish "$(jq -c -n --arg v "$VAULT" --arg a "$ADAPTER" --arg r "$ROUTER" --arg p "$PAIR" --arg g "$GAP_BPS" \
+  --arg big "$BIG" --arg bige "$big_est" --argjson t "$RESULTS" \
+  '{vault: $v, adapter: $a, router: $r, pair: $p, pair_gap_bps_before: ($g | tonumber),
+    refused_sale: {amount_in: $big, pair_estimate: $bige}, trades: $t}')"

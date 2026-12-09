@@ -1,0 +1,195 @@
+{
+  "network": "testnet",
+  "checked_at": "2026-12-09T14:34:28Z",
+  "vault": "CDN6LZEVNPUF5WF76WEASQUUUX7ILEYTO643PD7RNKROLN7XE2AIE2DP",
+  "adapter": "CABFM7VAX7UDSC7GZYKWU7L6IZAKN2BJ2JQP4WSCWGFASWF4LK5VJAZ7",
+  "pool": "CDPTQ4WYNUBC56DUNJKXQFDFY7LKSSOFY2QAV6GJWAW3RLMU4CMLHMWR",
+  "pool_gap_bps_before": 11,
+  "network_limits": {
+    "read_at_ledger": 6160618,
+    "tx_max_instructions": 400000000,
+    "tx_memory_limit": 41943040,
+    "tx_max_disk_read_bytes": 200000,
+    "tx_max_disk_read_entries": 200,
+    "tx_max_write_bytes": 132096,
+    "tx_max_write_ledger_entries": 200,
+    "tx_max_contract_events_size_bytes": 16384,
+    "tx_max_size_bytes": 132096
+  },
+  "trades": [
+    {
+      "trade": "sell base for safe",
+      "transaction": "f44c4de6cf23bb84e9e890cab04110f3a8af9d16b55241442bb2f68f5acb2cf5",
+      "amount_in": "200000000",
+      "amount_out": "24740714",
+      "pool_estimate": "24740714",
+      "resources": {
+        "instructions": 12190007,
+        "disk_read_bytes": 0,
+        "write_bytes": 5312,
+        "read_only_entries": 14,
+        "read_write_entries": 8,
+        "min_resource_fee_stroops": 30580,
+        "tx_size_bytes_unsigned": 2180,
+        "simulated_at_ledger": 6160620
+      },
+      "fee_charged_stroops": "25279"
+    },
+    {
+      "trade": "buy base with safe",
+      "transaction": "0dfe12648ab99af8333b51d4d32f351e4f6c046e4b0da60d818988d41a6e8412",
+      "amount_in": "12370357",
+      "amount_out": "99805140",
+      "pool_estimate": "99805140",
+      "resources": {
+        "instructions": 12082624,
+        "disk_read_bytes": 0,
+        "write_bytes": 5312,
+        "read_only_entries": 14,
+        "read_write_entries": 8,
+        "min_resource_fee_stroops": 30547,
+        "tx_size_bytes_unsigned": 2180,
+        "simulated_at_ledger": 6160639
+      },
+      "fee_charged_stroops": "25246"
+    }
+  ],
+  "pass": 22,
+  "fail": 0,
+  "cases": [
+    {
+      "case": "sell base for safe: trade sent",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "f44c4de6cf23bb84e9e890cab04110f3a8af9d16b55241442bb2f68f5acb2cf5"
+    },
+    {
+      "case": "sell base for safe: nonce moves by one",
+      "expected": "10",
+      "got": "10",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: vault pays amount_in",
+      "expected": "200000000",
+      "got": "200000000",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: vault output equals the event amount_out",
+      "expected": "24740714",
+      "got": "24740714",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: output meets the operator minimum",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: output meets the oracle cap",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: pool reserve and protocol fee grow by amount_in",
+      "expected": "200000000",
+      "got": "200000000",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: protocol fee is under the pool fee",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: pool output reserve falls by the output",
+      "expected": "24740714",
+      "got": "24740714",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: adapter holds no base",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "sell base for safe: adapter holds no safe asset",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: trade sent",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "0dfe12648ab99af8333b51d4d32f351e4f6c046e4b0da60d818988d41a6e8412"
+    },
+    {
+      "case": "buy base with safe: nonce moves by one",
+      "expected": "11",
+      "got": "11",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: vault pays amount_in",
+      "expected": "12370357",
+      "got": "12370357",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: vault output equals the event amount_out",
+      "expected": "99805140",
+      "got": "99805140",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: output meets the operator minimum",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: output meets the oracle cap",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: pool reserve and protocol fee grow by amount_in",
+      "expected": "12370357",
+      "got": "12370357",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: protocol fee is under the pool fee",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: pool output reserve falls by the output",
+      "expected": "99805140",
+      "got": "99805140",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: adapter holds no base",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "buy base with safe: adapter holds no safe asset",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    }
+  ]
+}
