@@ -340,7 +340,6 @@ describe("mainnet", () => {
       "API_RATE_LIMIT_MAX",
       "API_WRITE_RATE_LIMIT_MAX",
       "API_RATE_LIMIT_WINDOW_SECONDS",
-      "API_HISTORY_MAX_POINTS",
     ];
     for (const name of params) {
       const problems = problemsOf(mainnetEnv({ [name]: undefined }));
@@ -416,7 +415,6 @@ describe("mainnet", () => {
       "API_RATE_LIMIT_MAX",
       "API_WRITE_RATE_LIMIT_MAX",
       "API_RATE_LIMIT_WINDOW_SECONDS",
-      "API_HISTORY_MAX_POINTS",
       "APP_DOMAIN",
       "TTL_MIN_LEDGERS",
       "VAULT_WASM_HASH",
@@ -424,10 +422,10 @@ describe("mainnet", () => {
     ]) {
       assert.equal(mentions(problems, name).length, 1, `one problem for ${name}`);
     }
-    assert.equal(problems.length, 34);
+    assert.equal(problems.length, 33);
     const error = new ConfigError(problems);
-    assert.equal(error.message.split("\n").length, 35);
-    assert.match(error.message, /^The configuration is refused\. Problems: 34\.\n- /);
+    assert.equal(error.message.split("\n").length, 34);
+    assert.match(error.message, /^The configuration is refused\. Problems: 33\.\n- /);
   });
 });
 
@@ -562,7 +560,7 @@ describe("a fault on testnet", () => {
     assert.deepEqual(config.cycle, { alertFailedCycles: undefined, healthStaleSeconds: undefined, maxSeconds: undefined });
     assert.equal(config.keeper.engineToken, "");
     assert.deepEqual(config.reconcile, { everyCycles: undefined, addressesPerRun: undefined });
-    assert.equal(config.warnings.length, 16);
+    assert.equal(config.warnings.length, 15);
     assert.equal(config.ttlKeepAlive, undefined);
     for (const name of [
       "KEEPER_OPERATOR_MIN_XLM_STROOPS",
@@ -579,7 +577,6 @@ describe("a fault on testnet", () => {
       "RECONCILE_EVERY_CYCLES",
       "APP_ORIGINS",
       "API_RATE_LIMIT_MAX",
-      "API_HISTORY_MAX_POINTS",
       "APP_DOMAIN",
     ]) {
       assert.equal(mentions(config.warnings, name).length, 1, `one warning for ${name}`);
@@ -760,19 +757,19 @@ describe("the position reconcile thresholds", () => {
 describe("the service mode and the API settings", () => {
   const secret = Keypair.random().secret();
 
-  test("on testnet no value gives the mode all, the behavior of before and one warning for each API feature", () => {
+  test("on testnet no value gives the mode all, 600 history points and one warning for each API feature that is off", () => {
     const config = loadConfig(testnetEnv());
     assert.equal(config.serviceMode, "all");
     assert.deepEqual(config.api, {
       origins: [],
       clientAddressHeader: undefined,
       rateLimit: undefined,
-      historyMaxPoints: undefined,
+      historyMaxPoints: 600,
     });
-    for (const name of ["APP_ORIGINS", "API_RATE_LIMIT_MAX", "API_HISTORY_MAX_POINTS", "APP_DOMAIN"]) {
+    for (const name of ["APP_ORIGINS", "API_RATE_LIMIT_MAX", "APP_DOMAIN"]) {
       assert.equal(mentions(config.warnings, name).length, 1, `one warning for ${name}`);
     }
-    for (const name of ["API_WRITE_RATE_LIMIT_MAX", "API_RATE_LIMIT_WINDOW_SECONDS", "CLIENT_ADDRESS_HEADER", "SERVICE_MODE"]) {
+    for (const name of ["API_WRITE_RATE_LIMIT_MAX", "API_RATE_LIMIT_WINDOW_SECONDS", "API_HISTORY_MAX_POINTS", "CLIENT_ADDRESS_HEADER", "SERVICE_MODE"]) {
       assert.equal(mentions(config.warnings, name).length, 0, `no warning for ${name}`);
     }
   });
@@ -829,13 +826,25 @@ describe("the service mode and the API settings", () => {
       "API_RATE_LIMIT_MAX",
       "API_WRITE_RATE_LIMIT_MAX",
       "API_RATE_LIMIT_WINDOW_SECONDS",
-      "API_HISTORY_MAX_POINTS",
     ];
     const without = (names: string[]) => Object.fromEntries(names.map((name) => [name, undefined]));
     assert.equal(loadConfig(mainnetEnv({ SERVICE_MODE: "api", ...without(cycleOnly) })).serviceMode, "api");
     assert.equal(loadConfig(mainnetEnv({ SERVICE_MODE: "worker", ...without(apiOnly) })).serviceMode, "worker");
     const problems = problemsOf(mainnetEnv({ SERVICE_MODE: "all", ...without(apiOnly) }));
     for (const name of apiOnly) assert.equal(mentions(problems, name).length, 1, `one problem for ${name}`);
+  });
+
+  test("a history answer has 600 points at most with no value; a wrong value is a problem on mainnet, a warning and 600 on testnet", () => {
+    const mainnet = loadConfig(mainnetEnv({ API_HISTORY_MAX_POINTS: undefined }));
+    assert.equal(mainnet.api.historyMaxPoints, 600);
+    assert.equal(mentions(mainnet.warnings, "API_HISTORY_MAX_POINTS").length, 0);
+    assert.equal(loadConfig(mainnetEnv({ API_HISTORY_MAX_POINTS: "1200" })).api.historyMaxPoints, 1200);
+    for (const wrong of ["0", "-5", "12.5", "many"]) {
+      assert.deepEqual(problemsOf(mainnetEnv({ API_HISTORY_MAX_POINTS: wrong })), ["API_HISTORY_MAX_POINTS must be a whole number, 1 or more."], wrong);
+      const config = loadConfig(testnetEnv({ API_HISTORY_MAX_POINTS: wrong }));
+      assert.equal(config.api.historyMaxPoints, 600, wrong);
+      assert.deepEqual(mentions(config.warnings, "API_HISTORY_MAX_POINTS"), ["API_HISTORY_MAX_POINTS must be a whole number, 1 or more. The service uses the default value."], wrong);
+    }
   });
 
   test("an origin must be an https origin with no path; on testnet a wrong origin is left out", () => {

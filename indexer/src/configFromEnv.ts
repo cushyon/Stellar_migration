@@ -72,7 +72,7 @@ export interface Config {
     /// With no value the rate limit is off (testnet only).
     rateLimit: RateLimitSettings | undefined;
     /// Largest number of points of one history answer. With no value: each stored point (testnet only).
-    historyMaxPoints: number | undefined;
+    historyMaxPoints: number;
   };
   alerts: {
     label: string;
@@ -121,6 +121,8 @@ const TESTNET_ENGINE_URL = "http://localhost:8000";
 const TESTNET_FAUCET_URL = "https://api.soroswap.finance/api/faucet";
 const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 const MAX_TIMEOUT_MS = 2_147_483_647;
+/// A chart shows no more points than this. A larger history answer only costs time and memory in the browser.
+export const HISTORY_MAX_POINTS = 600;
 
 /// Refuse http:// for a host that is not local and not in `httpHosts`.
 /// The message never holds the URL: a URL can hold a key.
@@ -691,12 +693,22 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     );
   }
 
+  // The limit on the points of a history answer. API_HISTORY_MAX_POINTS can set another limit.
+  const historyMaxPoints = (): number => {
+    const raw = text("API_HISTORY_MAX_POINTS");
+    if (raw === undefined) return HISTORY_MAX_POINTS;
+    if (!/^[1-9][0-9]*$/.test(raw)) {
+      strict("API_HISTORY_MAX_POINTS must be a whole number, 1 or more.", USES_DEFAULT);
+      return HISTORY_MAX_POINTS;
+    }
+    return Number(raw);
+  };
+
   const api = {
     origins,
     clientAddressHeader,
     rateLimit,
-    // PARAM: risk parameter, set per deployment.
-    historyMaxPoints: threshold("API_HISTORY_MAX_POINTS", "The limit on the points of a history answer", servesApi),
+    historyMaxPoints: historyMaxPoints(),
   };
 
   if (problems.length > 0) throw new ConfigError(problems);
@@ -766,7 +778,7 @@ export function describeConfig(config: Config): string[] {
         ? `rate limit ${api.rateLimit.max} reads and ${api.rateLimit.writeMax} writes for each address ` +
           `and route in ${api.rateLimit.windowSeconds} s, `
         : "rate limit off, ") +
-      `history points ${orOff(api.historyMaxPoints, "at most")}, ` +
+      `history points ${api.historyMaxPoints} at most, ` +
       `referral texts ${config.referral.appDomain ? `for ${config.referral.appDomain}` : "of before (no APP_DOMAIN)"}`,
   ];
 }
