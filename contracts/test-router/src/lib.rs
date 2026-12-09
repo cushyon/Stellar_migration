@@ -5,7 +5,8 @@
 //! one risky token at a price that the test sets, and it can pay a chosen amount
 //! under that price. A test can then check that the vault rejects a bad fill
 //! (operator slippage floor, oracle slippage cap) and that it accepts a fair one.
-//! Real Soroswap or Phoenix adapters are a separate, production deliverable.
+//! The production adapters are `contracts/aquarius-adapter` and
+//! `contracts/soroswap-adapter`.
 
 use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, token, Address, Env, Symbol};
 

@@ -101,22 +101,20 @@ pub fn shares_to_assets_round_up(
 }
 
 // ---------------------------------------------------------------------------
-// Real total assets - reads actual token balance (User Exit Guarantee)
+// NAV: the base balance plus each other held token at the oracle price
 // ---------------------------------------------------------------------------
 
-/// Multi-asset NAV in base units: `base_balance + Σ(risky_balanceᵢ × priceᵢ)`,
-/// where each non-base allowlisted token the vault holds is valued via the
-/// oracle. This is the single chokepoint every conversion/preview funnels
-/// through, so share price reflects the whole portfolio (Decision 1).
+/// Multi-asset NAV in base units: `base_balance + Σ(balanceᵢ × priceᵢ)`, where
+/// each other allowed token that the vault holds is valued at the oracle
+/// price. Each conversion and each preview goes through this function, so the
+/// share price reflects the whole portfolio.
 ///
-/// It is a *live* read of real balances + oracle prices - never a stored
-/// bookkeeping number - which keeps the exit guarantee honest: when the vault
-/// holds only base (the keeper-maintained buffer / de-risked state), this needs
-/// no oracle and `withdraw`/`redeem` always price correctly. When the vault
-/// holds risky legs and the oracle is unavailable/stale/deviating, NAV cannot
-/// be computed and the call reverts - a documented limitation (Decision 7 /
-/// architecture caveat: no continuous guarantee under keeper downtime or
-/// market gaps). `prices` carries the use of the call and keeps each price.
+/// It is a live read of the real balances and of the oracle prices, never a
+/// stored number. When the vault holds only the base asset, it needs no oracle
+/// call. When the vault holds another token and its price is unavailable,
+/// stale or deviating under the use of the call, the NAV cannot be computed
+/// and the call reverts. This is a documented limit: this version has no exit
+/// without a price. `prices` carries the use of the call and keeps each price.
 pub fn total_assets(e: &Env, prices: &mut Prices) -> Result<i128, VaultError> {
     let base = storage::get_asset(e);
     let contract = e.current_contract_address();

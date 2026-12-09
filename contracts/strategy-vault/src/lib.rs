@@ -111,8 +111,9 @@ fn deposit_room(e: &Env) -> Result<(i128, i128), VaultError> {
 }
 
 // ===========================================================================
-// Public interface. Only a call that the operator, the admin or the guardian
-// signs extends the instance and the code (storage::bump_instance).
+// Public interface. Only the constructor, `accept_admin` and a call that the
+// operator, the admin or the guardian signs extend the instance and the code
+// (storage::bump_instance).
 // ===========================================================================
 
 #[contractimpl]
@@ -326,7 +327,8 @@ impl StrategyVaultContract {
         storage::get_asset(&e)
     }
 
-    /// Returns total assets held by the vault (real token balance).
+    /// The NAV in base units: the base balance plus each other held token at
+    /// the oracle price. Fails when a price check of the exit use fails.
     pub fn total_assets(e: Env) -> i128 {
         value_or_panic(&e, nav(&e, Use::Exit))
     }
@@ -446,8 +448,8 @@ impl StrategyVaultContract {
         Ok(shares)
     }
 
-    /// Withdraw exactly `assets` of underlying token, burning shares from `owner`.
-    /// Anyone can call this - User Exit Guarantee.
+    /// Pay exactly `assets` of the base asset to `receiver` and burn the shares
+    /// of `owner` (round up). `owner` signs. A pause does not block it.
     pub fn withdraw(
         e: Env,
         owner: Address,
@@ -611,8 +613,8 @@ impl StrategyVaultContract {
     // Emergency pause (OZ Pausable) + guardian role
     // -----------------------------------------------------------------------
 
-    /// Guardian (or admin) halts deposits/mints/strategy. Withdraw, redeem, and
-    /// redeem_in_kind stay callable - the User Exit Guarantee survives a pause.
+    /// The guardian or the admin pauses `deposit`, `mint` and `execute_strategy`.
+    /// The exits, `record_stop`, `collect_fees` and the share token calls stay open.
     pub fn pause(e: Env, caller: Address) -> Result<(), VaultError> {
         storage::bump_instance(&e);
         caller.require_auth();
@@ -808,8 +810,8 @@ impl StrategyVaultContract {
 
     /// Oracle-validated price of `asset` (in base units) via Reflector, under
     /// the strict use. Reverts on a stale, unavailable or deviating price, and
-    /// on a price with no history. Read-only view used by the frontend and the
-    /// indexer.
+    /// on a price with no history. Read-only view used by the indexer and the
+    /// keeper.
     pub fn safe_price(e: Env, asset: Address) -> Result<i128, VaultError> {
         oracle::get_safe_price(&e, &asset)
     }
