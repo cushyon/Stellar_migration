@@ -21,7 +21,8 @@ export function publicRewardStatus(status: string): string {
 /// Link the first deposit of a referred wallet to its binding. Runs before the
 /// share delta of the event is applied, so a binding without a deposit stays
 /// without one until the wallet really deposits. Only a referral with a deposit
-/// earns rewards. Returns the log lines of what it did.
+/// earns rewards. A deposit with a ledger time before the claim is not linked: the
+/// invitation rewards a deposit that follows it. Returns the log lines of what it did.
 export async function attributeDeposit(db: Db, ev: DecodedEvent): Promise<string[]> {
   const vault = ev.contractId;
   const receiver = String(ev.topics[2]);
@@ -29,6 +30,9 @@ export async function attributeDeposit(db: Db, ev: DecodedEvent): Promise<string
     where: { vault_referee: { vault, referee: receiver } },
   });
   if (!referral || referral.depositTx) return [];
+  if (ev.ts.getTime() < referral.claimedAt.getTime()) {
+    return [`[referral] deposit of ${receiver} (tx ${ev.txHash}) is before its claim, so it is not linked`];
+  }
   await db.referral.update({
     where: { vault_referee: { vault, referee: receiver } },
     data: { depositTx: ev.txHash, ledger: ev.ledger, ts: ev.ts },

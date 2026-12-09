@@ -52,6 +52,14 @@ function mainnetEnv(extra: Env = {}): Env {
     CYCLE_MAX_SECONDS: "90",
     RECONCILE_EVERY_CYCLES: "9",
     RECONCILE_ADDRESSES_PER_RUN: "10",
+    SERVICE_MODE: "all",
+    APP_ORIGINS: "https://app.example.invalid",
+    CLIENT_ADDRESS_HEADER: "x-real-ip",
+    API_RATE_LIMIT_MAX: "11",
+    API_WRITE_RATE_LIMIT_MAX: "12",
+    API_RATE_LIMIT_WINDOW_SECONDS: "13",
+    API_HISTORY_MAX_POINTS: "14",
+    APP_DOMAIN: "app.example.invalid",
     ...extra,
   };
 }
@@ -62,6 +70,13 @@ const THRESHOLDS: Env = {
   CYCLE_MAX_SECONDS: "600",
   RECONCILE_EVERY_CYCLES: "12",
   RECONCILE_ADDRESSES_PER_RUN: "25",
+  APP_ORIGINS: "https://app.example.invalid",
+  API_RATE_LIMIT_MAX: "120",
+  API_WRITE_RATE_LIMIT_MAX: "10",
+  API_RATE_LIMIT_WINDOW_SECONDS: "60",
+  CLIENT_ADDRESS_HEADER: "x-real-ip",
+  API_HISTORY_MAX_POINTS: "500",
+  APP_DOMAIN: "app.example.invalid",
 };
 
 function problemsOf(env: Env): readonly string[] {
@@ -119,7 +134,7 @@ describe("testnet", () => {
       feeStroops: "1000000",
       cushionAlertPct: 0.05,
     });
-    assert.deepEqual(config.referral, { referrerShareBps: 2000 });
+    assert.deepEqual(config.referral, { referrerShareBps: 2000, appDomain: undefined });
     assert.equal(config.alerts.timeoutMs, 8000);
     assert.equal(config.alerts.repeatMinutes, 60);
   });
@@ -306,6 +321,10 @@ describe("mainnet", () => {
       "CYCLE_MAX_SECONDS",
       "RECONCILE_EVERY_CYCLES",
       "RECONCILE_ADDRESSES_PER_RUN",
+      "API_RATE_LIMIT_MAX",
+      "API_WRITE_RATE_LIMIT_MAX",
+      "API_RATE_LIMIT_WINDOW_SECONDS",
+      "API_HISTORY_MAX_POINTS",
     ];
     for (const name of params) {
       const problems = problemsOf(mainnetEnv({ [name]: undefined }));
@@ -360,13 +379,21 @@ describe("mainnet", () => {
       "CYCLE_MAX_SECONDS",
       "RECONCILE_EVERY_CYCLES",
       "RECONCILE_ADDRESSES_PER_RUN",
+      "SERVICE_MODE",
+      "APP_ORIGINS",
+      "CLIENT_ADDRESS_HEADER",
+      "API_RATE_LIMIT_MAX",
+      "API_WRITE_RATE_LIMIT_MAX",
+      "API_RATE_LIMIT_WINDOW_SECONDS",
+      "API_HISTORY_MAX_POINTS",
+      "APP_DOMAIN",
     ]) {
       assert.equal(mentions(problems, name).length, 1, `one problem for ${name}`);
     }
-    assert.equal(problems.length, 23);
+    assert.equal(problems.length, 31);
     const error = new ConfigError(problems);
-    assert.equal(error.message.split("\n").length, 24);
-    assert.match(error.message, /^The configuration is refused\. Problems: 23\.\n- /);
+    assert.equal(error.message.split("\n").length, 32);
+    assert.match(error.message, /^The configuration is refused\. Problems: 31\.\n- /);
   });
 });
 
@@ -501,7 +528,7 @@ describe("a fault on testnet", () => {
     assert.deepEqual(config.cycle, { alertFailedCycles: undefined, healthStaleSeconds: undefined, maxSeconds: undefined });
     assert.equal(config.keeper.engineToken, "");
     assert.deepEqual(config.reconcile, { everyCycles: undefined, addressesPerRun: undefined });
-    assert.equal(config.warnings.length, 8);
+    assert.equal(config.warnings.length, 12);
     for (const name of [
       "STELLAR_NETWORK",
       "STRATEGY_ENGINE_URL",
@@ -511,6 +538,10 @@ describe("a fault on testnet", () => {
       "HEALTH_STALE_SECONDS",
       "CYCLE_MAX_SECONDS",
       "RECONCILE_EVERY_CYCLES",
+      "APP_ORIGINS",
+      "API_RATE_LIMIT_MAX",
+      "API_HISTORY_MAX_POINTS",
+      "APP_DOMAIN",
     ]) {
       assert.equal(mentions(config.warnings, name).length, 1, `one warning for ${name}`);
     }
@@ -684,6 +715,126 @@ describe("the position reconcile thresholds", () => {
     assert.deepEqual(problemsOf(mainnetEnv({ RECONCILE_ADDRESSES_PER_RUN: "1.5" })), [
       "RECONCILE_ADDRESSES_PER_RUN must be a whole number, 1 or more.",
     ]);
+  });
+});
+
+describe("the service mode and the API settings", () => {
+  const secret = Keypair.random().secret();
+
+  test("on testnet no value gives the mode all, the behavior of before and one warning for each API feature", () => {
+    const config = loadConfig(testnetEnv());
+    assert.equal(config.serviceMode, "all");
+    assert.deepEqual(config.api, {
+      origins: [],
+      clientAddressHeader: undefined,
+      rateLimit: undefined,
+      historyMaxPoints: undefined,
+    });
+    for (const name of ["APP_ORIGINS", "API_RATE_LIMIT_MAX", "API_HISTORY_MAX_POINTS", "APP_DOMAIN"]) {
+      assert.equal(mentions(config.warnings, name).length, 1, `one warning for ${name}`);
+    }
+    for (const name of ["API_WRITE_RATE_LIMIT_MAX", "API_RATE_LIMIT_WINDOW_SECONDS", "CLIENT_ADDRESS_HEADER", "SERVICE_MODE"]) {
+      assert.equal(mentions(config.warnings, name).length, 0, `no warning for ${name}`);
+    }
+  });
+
+  test("with each value the settings are read", () => {
+    const config = loadConfig(testnetEnv({ ...THRESHOLDS, SERVICE_MODE: "API", KEEPER_OPERATOR_SECRET: undefined }));
+    assert.equal(config.serviceMode, "api");
+    assert.deepEqual(config.api, {
+      origins: ["https://app.example.invalid"],
+      clientAddressHeader: "x-real-ip",
+      rateLimit: { max: 120, writeMax: 10, windowSeconds: 60 },
+      historyMaxPoints: 500,
+    });
+    assert.equal(loadConfig(testnetEnv({ CLIENT_ADDRESS_HEADER: "none" })).api.clientAddressHeader, undefined);
+  });
+
+  test("a wrong mode is refused on mainnet and is all on testnet", () => {
+    assert.equal(mentions(problemsOf(mainnetEnv({ SERVICE_MODE: "cron" })), "SERVICE_MODE").length, 1);
+    const config = loadConfig(testnetEnv({ SERVICE_MODE: "cron" }));
+    assert.equal(config.serviceMode, "all");
+    assert.equal(mentions(config.warnings, "SERVICE_MODE").length, 1);
+  });
+
+  test("the api mode refuses a signing key in each variable, on each network, and names no secret", () => {
+    for (const env of [testnetEnv, mainnetEnv]) {
+      const problems = problemsOf(
+        env({ SERVICE_MODE: "api", KEEPER_OPERATOR_SECRET: secret, SOME_OTHER_KEY: ` ${secret} ` })
+      );
+      const named = mentions(problems, "signing key");
+      assert.equal(named.length, 1);
+      assert.match(named[0], /KEEPER_OPERATOR_SECRET, SOME_OTHER_KEY/);
+      assert.equal(problems.join("\n").includes(secret), false);
+    }
+    assert.equal(loadConfig(testnetEnv({ SERVICE_MODE: "worker", KEEPER_OPERATOR_SECRET: secret })).serviceMode, "worker");
+  });
+
+  test("on mainnet the api mode needs no cycle value, and the worker needs no API value", () => {
+    const cycleOnly = [
+      "START_LEDGER",
+      "STRATEGY_ENGINE_URL",
+      "STRATEGY_ENGINE_TOKEN",
+      "CRON_INTERVAL_SECONDS",
+      "KEEPER_DRIFT_BPS",
+      "KEEPER_FEE_STROOPS",
+      "ALERT_WEBHOOK_URL",
+      "ALERT_FAILED_CYCLES",
+      "CYCLE_MAX_SECONDS",
+      "RECONCILE_EVERY_CYCLES",
+    ];
+    const apiOnly = [
+      "APP_DOMAIN",
+      "APP_ORIGINS",
+      "CLIENT_ADDRESS_HEADER",
+      "API_RATE_LIMIT_MAX",
+      "API_WRITE_RATE_LIMIT_MAX",
+      "API_RATE_LIMIT_WINDOW_SECONDS",
+      "API_HISTORY_MAX_POINTS",
+    ];
+    const without = (names: string[]) => Object.fromEntries(names.map((name) => [name, undefined]));
+    assert.equal(loadConfig(mainnetEnv({ SERVICE_MODE: "api", ...without(cycleOnly) })).serviceMode, "api");
+    assert.equal(loadConfig(mainnetEnv({ SERVICE_MODE: "worker", ...without(apiOnly) })).serviceMode, "worker");
+    const problems = problemsOf(mainnetEnv({ SERVICE_MODE: "all", ...without(apiOnly) }));
+    for (const name of apiOnly) assert.equal(mentions(problems, name).length, 1, `one problem for ${name}`);
+  });
+
+  test("an origin must be an https origin with no path; on testnet a wrong origin is left out", () => {
+    for (const origin of ["https://app.example.invalid/", "http://app.example.invalid", "app.example.invalid"]) {
+      assert.equal(mentions(problemsOf(mainnetEnv({ APP_ORIGINS: origin })), "APP_ORIGINS").length, 1, origin);
+    }
+    assert.equal(mentions(problemsOf(mainnetEnv({ APP_ORIGINS: "http://localhost:3000" })), "APP_ORIGINS").length, 1);
+    const config = loadConfig(testnetEnv({ APP_ORIGINS: "https://app.example.invalid/, http://localhost:3000" }));
+    assert.deepEqual(config.api.origins, ["http://localhost:3000"]);
+    assert.equal(mentions(config.warnings, "APP_ORIGINS").length, 1);
+  });
+
+  test("x-forwarded-for is refused as the address header, because a caller can add to it", () => {
+    assert.equal(mentions(problemsOf(mainnetEnv({ CLIENT_ADDRESS_HEADER: "X-Forwarded-For" })), "CLIENT_ADDRESS_HEADER").length, 1);
+    const config = loadConfig(testnetEnv({ ...THRESHOLDS, CLIENT_ADDRESS_HEADER: "x-forwarded-for" }));
+    assert.equal(config.api.clientAddressHeader, undefined);
+    assert.equal(mentions(config.warnings, "CLIENT_ADDRESS_HEADER").length, 1);
+  });
+
+  test("APP_DOMAIN: a host with no scheme; on testnet no value or a wrong value keeps the text of before", () => {
+    assert.equal(loadConfig(testnetEnv({ APP_DOMAIN: "App.Example.org" })).referral.appDomain, "app.example.org");
+    assert.equal(loadConfig(testnetEnv({ APP_DOMAIN: "localhost:3000" })).referral.appDomain, "localhost:3000");
+    for (const value of ["https://app.example.org", "app.example.org/x", "app example.org", "-app.example.org"]) {
+      assert.equal(mentions(problemsOf(mainnetEnv({ APP_DOMAIN: value })), "APP_DOMAIN").length, 1, value);
+      const config = loadConfig(testnetEnv({ APP_DOMAIN: value }));
+      assert.equal(config.referral.appDomain, undefined);
+      assert.equal(mentions(config.warnings, "APP_DOMAIN").length, 1);
+    }
+    assert.equal(mentions(problemsOf(mainnetEnv({ APP_DOMAIN: undefined })), "APP_DOMAIN").length, 1);
+    assert.equal(loadConfig(mainnetEnv({ SERVICE_MODE: "worker", APP_DOMAIN: undefined })).referral.appDomain, undefined);
+  });
+
+  test("on testnet a rate limit with one value missing is off, with one warning", () => {
+    const config = loadConfig(testnetEnv({ API_RATE_LIMIT_MAX: "100" }));
+    assert.equal(config.api.rateLimit, undefined);
+    assert.equal(mentions(config.warnings, "rate limit").length, 2);
+    assert.equal(mentions(config.warnings, "API_WRITE_RATE_LIMIT_MAX").length, 1);
+    assert.equal(mentions(config.warnings, "API_RATE_LIMIT_WINDOW_SECONDS").length, 1);
   });
 });
 

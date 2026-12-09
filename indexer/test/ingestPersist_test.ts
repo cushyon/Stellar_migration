@@ -97,9 +97,10 @@ describe("persist, with a database", { skip: url ? false : "TEST_DATABASE_URL ha
       payoutTx: r.payoutTx,
       ts: r.ts.toISOString(),
     }));
-  const refer = (referee: string) =>
+  // The claim comes before each test event: a deposit is linked only after its claim.
+  const refer = (referee: string, claimedAt = new Date(Date.UTC(2026, 11, 9, 11, 0, 0))) =>
     db.referral.create({
-      data: { vault: VAULT, referee, referrer: REFERRER, code: "TEST22", message: "test message", signature: "test" },
+      data: { vault: VAULT, referee, referrer: REFERRER, code: "TEST22", message: "test message", signature: "test", claimedAt },
     });
 
   /// The same client, but the first write of a position fails. That write comes after the event insert.
@@ -209,6 +210,19 @@ describe("persist, with a database", { skip: url ? false : "TEST_DATABASE_URL ha
     await persist(ctx, fee, log);
     // 13129823496 x 47804697450 / 200000000000 = 3138336198, and 1000 bps of it.
     assert.deepEqual((await rewards()).map((r) => r.shares), ["313833619"]);
+  });
+
+  test("a deposit before the claim is not linked; the first deposit after the claim is linked", async () => {
+    const early = deposit(REFEREE);
+    await refer(REFEREE, new Date(early.ts.getTime() + 1000));
+    assert.equal(await persist(ctx, early, log), true);
+    let referral = await db.referral.findUniqueOrThrow({ where: { vault_referee: { vault: VAULT, referee: REFEREE } } });
+    assert.equal(referral.depositTx, null);
+    assert.ok(lines.some((line) => line.includes("is before its claim, so it is not linked")));
+    const later = deposit(REFEREE, 5n);
+    assert.equal(await persist(ctx, later, log), true);
+    referral = await db.referral.findUniqueOrThrow({ where: { vault_referee: { vault: VAULT, referee: REFEREE } } });
+    assert.equal(referral.depositTx, later.txHash);
   });
 
   test("no reward for a fee event with no performance fee, and for a referee with no deposit", async () => {

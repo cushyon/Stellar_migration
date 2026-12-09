@@ -35,16 +35,3 @@ export async function recordReflectorPrices(
     log?.info(`[prices] +${points.length} ${symbol} points from Reflector`);
   }
 }
-
-/// Stored price history (oldest→newest) within `days`.
-export async function getPriceHistory(
-  symbol: string,
-  days: number
-): Promise<{ ts: number; price: number }[]> {
-  const since = new Date(Date.now() - days * 86_400_000);
-  const rows = await prisma.priceSnapshot.findMany({
-    where: { symbol, ts: { gte: since } },
-    orderBy: { ts: "asc" },
-  });
-  return rows.map((r) => ({ ts: Math.floor(r.ts.getTime() / 1000), price: r.priceUsd }));
-}

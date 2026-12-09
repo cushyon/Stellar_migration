@@ -261,3 +261,42 @@ describe("NetworkPreflight", () => {
     assert.equal(preflight.passed, false);
   });
 });
+
+describe("the engine probe", () => {
+  const probe = (status: number | Error) => ({
+    ...fakeChain(Networks.PUBLIC, goodAnswers).chain,
+    engineStatusWithoutToken: async () => {
+      if (status instanceof Error) throw status;
+      return status;
+    },
+  });
+
+  test("on mainnet an engine that refuses a request with no token passes", async () => {
+    const facts = await readPreflightFacts(settings({ engineProbe: true }), probe(401));
+    const report = evaluatePreflight(settings({ engineProbe: true }), facts);
+    assert.equal(report.passed, true);
+    assert.equal(statusOf(report, "engine answer"), "ok");
+  });
+
+  test("an engine that answers a request with no token keeps the keeper off", async () => {
+    for (const status of [200, 422, 500]) {
+      const facts = await readPreflightFacts(settings({ engineProbe: true }), probe(status));
+      const report = evaluatePreflight(settings({ engineProbe: true }), facts);
+      assert.equal(report.passed, false, `HTTP ${status}`);
+      assert.match(preflightFailure(report) ?? "", new RegExp(`expected HTTP 401, got HTTP ${status}`));
+    }
+  });
+
+  test("an engine that does not answer keeps the keeper off", async () => {
+    const facts = await readPreflightFacts(settings({ engineProbe: true }), probe(new Error("connection refused")));
+    assert.equal(statusOf(evaluatePreflight(settings({ engineProbe: true }), facts), "engine answer"), "unknown");
+  });
+
+  test("with no probe (testnet) the engine is not called and has no row", async () => {
+    let called = false;
+    const chain = { ...probe(200), engineStatusWithoutToken: async () => ((called = true), 200) };
+    const facts = await readPreflightFacts(settings({ network: "testnet" }), chain);
+    assert.equal(called, false);
+    assert.equal(statusOf(evaluatePreflight(settings(), facts), "engine answer"), undefined);
+  });
+});

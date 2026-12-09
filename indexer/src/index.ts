@@ -1,12 +1,11 @@
 import { randomUUID } from "node:crypto";
-import Fastify from "fastify";
-import cors from "@fastify/cors";
+import type { FastifyInstance } from "fastify";
 import cron from "node-cron";
 import { config } from "./config.js";
 import { describeConfig } from "./configFromEnv.js";
 import { prisma } from "./db.js";
-import { registerRoutes } from "./routes.js";
-import { readHealthRows, registerHealth } from "./health.js";
+import { createApp } from "./routes.js";
+import { readHealthRows } from "./health.js";
 import { ingestOnce, type IngestContext } from "./ingest.js";
 import { positionAlerts, reconcilePositions } from "./positionReconcile.js";
 import { takeSnapshot } from "./snapshot.js";
@@ -15,7 +14,12 @@ import { runKeeper } from "./keeper.js";
 import { alignPool } from "./poolAlign.js";
 import { notifyAlerts, sendAlertLine } from "./alerts.js";
 import { eventSource, readContract, server, shareReads } from "./stellar.js";
-import { NetworkPreflight, formatPreflightTable, preflightFailure } from "./networkPreflight.js";
+import {
+  NetworkPreflight,
+  engineStatusWithoutToken,
+  formatPreflightTable,
+  preflightFailure,
+} from "./networkPreflight.js";
 import {
   CycleLease,
   cycleFailingAlert,
@@ -30,18 +34,55 @@ import {
 } from "./cycle.js";
 
 async function main() {
-  const app = Fastify({ logger: true });
-  await app.register(cors, { origin: true });
-  registerHealth(
-    app,
-    { network: config.network, mode: "all", staleSeconds: config.cycle.healthStaleSeconds },
-    () => readHealthRows(prisma, config.vaultId)
-  );
-  await registerRoutes(app);
+  const mode = config.serviceMode;
+  const app = await createApp({
+    mode,
+    network: config.network,
+    origins: config.api.origins,
+    rateLimit: config.api.rateLimit,
+    clientAddressHeader: config.api.clientAddressHeader,
+    healthStaleSeconds: config.cycle.healthStaleSeconds,
+    readHealth: () => readHealthRows(prisma, config.vaultId),
+    api: {
+      db: prisma,
+      network: config.network,
+      vaultId: config.vaultId,
+      keeperVaultId: config.keeper.vaultId,
+      baseAssetId: config.baseAssetId,
+      referrerShareBps: config.referral.referrerShareBps,
+      historyMaxPoints: config.api.historyMaxPoints,
+      appDomain: config.referral.appDomain,
+      // On mainnet the claim reads the share balance onchain. On testnet the stored position decides, as before.
+      shareBalance:
+        config.network === "mainnet" ? async (vault, address) => (await shareReads.balance(vault, address)).value : undefined,
+    },
+  });
 
   for (const line of describeConfig(config)) app.log.info(`[config] ${line}`);
   for (const line of config.warnings) app.log.warn(`[config] ${line}`);
 
+  // The api service runs no cycle: it holds no signing key.
+  const cycle = mode === "api" ? null : startCycle(app);
+
+  const stop = async () => {
+    await cycle?.lease.release().catch(() => undefined);
+    process.exit(0);
+  };
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+
+  await app.listen({ port: config.port, host: "0.0.0.0" });
+  if (!cycle) {
+    app.log.info(`indexer up on :${config.port}; service mode api, no cycle`);
+    return;
+  }
+  app.log.info(`indexer up on :${config.port}; polling every ${cycle.sec}s for ${config.vaultId}`);
+  // With the watchdog on, a restart is visible in the alert channel.
+  if (config.cycle.maxSeconds !== undefined) await sendAlertLine("service started", app.log);
+  cycle.tick(); // immediate first cycle so data is fresh on boot
+}
+
+function startCycle(app: FastifyInstance) {
   const preflight = new NetworkPreflight(
     {
       network: config.network,
@@ -51,10 +92,12 @@ async function main() {
       baseAssetId: config.baseAssetId,
       operatorPublicKey: config.keeper.operatorPublicKey,
       routerId: config.keeper.routerId,
+      engineProbe: config.network === "mainnet",
     },
     {
       networkPassphrase: async () => (await server.getNetwork()).passphrase,
       read: (contractId, method) => readContract(contractId, method),
+      engineStatusWithoutToken: () => engineStatusWithoutToken(config.keeper.engineUrl, config.keeper.engineTimeoutMs),
     },
     (read, error) => app.log.warn(`[preflight] ${read} failed: ${error.message}`)
   );
@@ -196,19 +239,7 @@ async function main() {
 
   const expr = sec % 60 === 0 ? `*/${sec / 60} * * * *` : `*/${sec} * * * * *`;
   cron.schedule(expr, onCron);
-
-  const stop = async () => {
-    await lease.release().catch(() => undefined);
-    process.exit(0);
-  };
-  process.once("SIGTERM", stop);
-  process.once("SIGINT", stop);
-
-  await app.listen({ port: config.port, host: "0.0.0.0" });
-  app.log.info(`indexer up on :${config.port}; polling every ${sec}s for ${config.vaultId}`);
-  // With the watchdog on, a restart is visible in the alert channel.
-  if (config.cycle.maxSeconds !== undefined) await sendAlertLine("service started", app.log);
-  tick(); // immediate first cycle so data is fresh on boot
+  return { lease, sec, tick };
 }
 
 main().catch((e) => {

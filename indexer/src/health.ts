@@ -74,9 +74,11 @@ export function registerHealth(
   read: () => Promise<HealthRows>,
   now: () => Date = () => new Date()
 ): void {
-  app.get("/live", async () => ({ ok: true }));
+  // Outside the rate limit: a monitor and the host call them often.
+  const config = { rateLimit: "off" };
+  app.get("/live", { config }, async () => ({ ok: true }));
 
-  app.get("/health", async (_request, reply) => {
+  app.get("/health", { config }, async (_request, reply) => {
     const rows = await read().catch(() => null);
     const report = healthReport(rows, settings, now());
     return reply.code(report.status).send(report.body);

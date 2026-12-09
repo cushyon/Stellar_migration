@@ -1,10 +1,11 @@
-import { prisma } from "./db.js";
+import { Prisma, type PrismaClient } from "@prisma/client";
 
 const DAY_MS = 86_400_000;
 
 /// Trailing return over `days`, measured on share price (so deposit/withdraw
 /// flows don't masquerade as performance). null if no old-enough snapshot.
 async function trailingReturn(
+  prisma: PrismaClient,
   vaultId: string,
   latestPrice: number,
   latestTs: Date,
@@ -19,7 +20,7 @@ async function trailingReturn(
   return latestPrice / past.sharePrice - 1;
 }
 
-export async function vaultStats(vaultId: string) {
+export async function vaultStats(prisma: PrismaClient, vaultId: string) {
   const latest = await prisma.vaultSnapshot.findFirst({
     where: { contractId: vaultId },
     orderBy: { ts: "desc" },
@@ -30,9 +31,9 @@ export async function vaultStats(vaultId: string) {
   const basePct = navNum > 0 ? Number(latest.allocBase) / navNum : 0;
   // Strategy roles: the safe leg is the base asset, or the other token.
   const safePct = latest.safeIsBase ? basePct : 1 - basePct;
-  const r30 = await trailingReturn(vaultId, latest.sharePrice, latest.ts, 30);
-  const r60 = await trailingReturn(vaultId, latest.sharePrice, latest.ts, 60);
-  const r90 = await trailingReturn(vaultId, latest.sharePrice, latest.ts, 90);
+  const r30 = await trailingReturn(prisma, vaultId, latest.sharePrice, latest.ts, 30);
+  const r60 = await trailingReturn(prisma, vaultId, latest.sharePrice, latest.ts, 60);
+  const r90 = await trailingReturn(prisma, vaultId, latest.sharePrice, latest.ts, 90);
   const apy = r30 !== null ? Math.pow(1 + r30, 365 / 30) - 1 : null;
 
   // Return since inception: measured against the first non-zero-price snapshot,
@@ -65,15 +66,43 @@ export async function vaultStats(vaultId: string) {
   };
 }
 
-export async function vaultHistory(vaultId: string, range: string) {
+type HistoryRow = Pick<
+  Prisma.VaultSnapshotGetPayload<object>,
+  "ts" | "ledger" | "nav" | "totalShares" | "sharePrice" | "allocBase" | "allocRisky"
+>;
+
+/// With `maxPoints`, the answer holds at most about that many points: the time
+/// is cut in equal parts, and each part gives its last snapshot. So the newest
+/// point is the latest snapshot. With no value, each snapshot is a point.
+export async function vaultHistory(prisma: PrismaClient, vaultId: string, range: string, maxPoints?: number) {
   const days = ({ "7d": 7, "30d": 30, "60d": 60, "90d": 90, all: 36500 } as const)[
     range as "7d"
   ] ?? 30;
-  const since = new Date(Date.now() - days * DAY_MS);
-  const rows = await prisma.vaultSnapshot.findMany({
-    where: { contractId: vaultId, ts: { gte: since } },
-    orderBy: { ts: "asc" },
-  });
+  const now = Date.now();
+  const since = new Date(now - days * DAY_MS);
+  let rows: HistoryRow[];
+  if (maxPoints === undefined) {
+    rows = await prisma.vaultSnapshot.findMany({
+      where: { contractId: vaultId, ts: { gte: since } },
+      orderBy: { ts: "asc" },
+    });
+  } else {
+    const first = await prisma.vaultSnapshot.findFirst({
+      where: { contractId: vaultId, ts: { gte: since } },
+      orderBy: { ts: "asc" },
+      select: { ts: true },
+    });
+    if (!first) return [];
+    const partSeconds = Math.max(1, Math.ceil((now - first.ts.getTime()) / 1000 / maxPoints));
+    // The text cast gives the UTC time in each session time zone, as Prisma stores it.
+    rows = await prisma.$queryRaw<HistoryRow[]>`
+      SELECT DISTINCT ON (part) "ts", "ledger", "nav", "total_shares" AS "totalShares",
+        "share_price" AS "sharePrice", "alloc_base" AS "allocBase", "alloc_risky" AS "allocRisky",
+        floor(extract(epoch FROM "ts") / ${partSeconds}) AS part
+      FROM "vault_snapshot"
+      WHERE "contract_id" = ${vaultId} AND "ts" >= ${since.toISOString()}::timestamp
+      ORDER BY part ASC, "ts" DESC`;
+  }
   return rows.map((r) => ({
     ts: r.ts,
     ledger: r.ledger,
@@ -89,17 +118,21 @@ export async function vaultHistory(vaultId: string, range: string) {
 /// share price (base units). The share timeline is rebuilt from the indexed
 /// share-moving events (deposit/withdraw/transfer/burn), in TOID order.
 export async function userPositionHistory(
+  prisma: PrismaClient,
   vaultId: string,
   address: string,
-  range: string
+  range: string,
+  maxPoints?: number
 ) {
-  const snaps = await vaultHistory(vaultId, range);
+  const snaps = await vaultHistory(prisma, vaultId, range, maxPoints);
   if (snaps.length === 0) return [];
 
   const events = await prisma.stellarEvent.findMany({
     where: {
       contractId: vaultId,
       type: { in: ["deposit", "withdraw", "transfer", "burn"] },
+      // Only the events that name the address. The loop below reads its role.
+      topic: { array_contains: [address] },
     },
     orderBy: { id: "asc" },
     select: { type: true, ts: true, topic: true, data: true },
@@ -138,7 +171,7 @@ export async function userPositionHistory(
   });
 }
 
-export async function userPositions(address: string) {
+export async function userPositions(prisma: PrismaClient, address: string) {
   const rows = await prisma.userPosition.findMany({ where: { address } });
   return Promise.all(
     rows.map(async (r) => {
@@ -147,7 +180,7 @@ export async function userPositions(address: string) {
       // owner (topic[1]). Share transfers between wallets are not attributed
       // (out of scope for now).
       const events = await prisma.stellarEvent.findMany({
-        where: { contractId: r.vault, type: { in: ["deposit", "withdraw"] } },
+        where: { contractId: r.vault, type: { in: ["deposit", "withdraw"] }, topic: { array_contains: [address] } },
         select: { type: true, topic: true, data: true },
       });
       let deposited = BigInt(0);
@@ -167,4 +200,18 @@ export async function userPositions(address: string) {
       };
     })
   );
+}
+
+/// Stored price history (oldest to newest) within `days`.
+export async function priceHistory(
+  prisma: PrismaClient,
+  symbol: string,
+  days: number
+): Promise<{ ts: number; price: number }[]> {
+  const since = new Date(Date.now() - days * DAY_MS);
+  const rows = await prisma.priceSnapshot.findMany({
+    where: { symbol, ts: { gte: since } },
+    orderBy: { ts: "asc" },
+  });
+  return rows.map((r) => ({ ts: Math.floor(r.ts.getTime() / 1000), price: r.priceUsd }));
 }

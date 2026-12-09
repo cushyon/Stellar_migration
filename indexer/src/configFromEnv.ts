@@ -1,9 +1,20 @@
 import { Keypair, Networks, StrKey } from "@stellar/stellar-sdk";
 
 export type StellarNetwork = "testnet" | "mainnet";
+/// `all`: the API and the cycle. `api`: the API only, with no signing key. `worker`: the cycle only.
+export type ServiceMode = "all" | "api" | "worker";
+
+export interface RateLimitSettings {
+  /// Requests of one caller address on one route in one window.
+  max: number;
+  /// The same, for a route that writes or that gives a message to sign.
+  writeMax: number;
+  windowSeconds: number;
+}
 
 export interface Config {
   network: StellarNetwork;
+  serviceMode: ServiceMode;
   databaseUrl: string;
   rpcUrl: string;
   rpcTimeoutMs: number;
@@ -47,6 +58,19 @@ export interface Config {
   };
   referral: {
     referrerShareBps: number;
+    /// The host of the web app, in the texts that a wallet signs. With no value (testnet only)
+    /// the claim uses the text of before and the signed invite link is off.
+    appDomain: string | undefined;
+  };
+  api: {
+    /// The origins that a browser can call from. Empty: each origin (testnet only).
+    origins: string[];
+    /// The header that holds the caller address. With no value: the address of the connection.
+    clientAddressHeader: string | undefined;
+    /// With no value the rate limit is off (testnet only).
+    rateLimit: RateLimitSettings | undefined;
+    /// Largest number of points of one history answer. With no value: each stored point (testnet only).
+    historyMaxPoints: number | undefined;
   };
   alerts: {
     label: string;
@@ -125,6 +149,8 @@ interface NumberRule {
   fallback: number;
   /// A risk parameter: on mainnet it needs an explicit value.
   param?: boolean;
+  /// False when this service mode does not read the value: then no value is no problem.
+  used?: boolean;
   integer?: boolean;
   min?: number;
   max?: number;
@@ -156,6 +182,21 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   }
   const mainnet = network === "mainnet";
 
+  const rawMode = text("SERVICE_MODE")?.toLowerCase();
+  let serviceMode: ServiceMode = "all";
+  if (rawMode === "all" || rawMode === "api" || rawMode === "worker") {
+    serviceMode = rawMode;
+  } else if (rawMode !== undefined) {
+    const message = 'SERVICE_MODE must be "all", "api" or "worker".';
+    if (mainnet) problems.push(message);
+    else warnings.push(`${message} The service uses "all".`);
+  } else if (mainnet) {
+    problems.push('SERVICE_MODE has no value. On mainnet set it to "api", "worker" or "all".');
+  }
+  // A value that only one part of the service reads is not necessary for the other part.
+  const runsCycle = serviceMode !== "api";
+  const servesApi = serviceMode !== "worker";
+
   // A problem on mainnet. On testnet a warning: the start must not stop there.
   const strict = (message: string, testnetNote = "") => {
     if (mainnet) problems.push(message);
@@ -172,7 +213,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const number = (name: string, rule: NumberRule): number => {
     const raw = text(name);
     if (raw === undefined) {
-      if (rule.param && mainnet) {
+      if (rule.param && mainnet && rule.used !== false) {
         problems.push(`${name} has no value. On mainnet each risk parameter needs an explicit value.`);
       }
       return rule.fallback;
@@ -192,9 +233,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     return rule.fallback;
   };
 
-  const threshold = (name: string, feature: string): number | undefined => {
+  const threshold = (name: string, feature: string, used = true): number | undefined => {
     const raw = text(name);
     if (raw === undefined) {
+      if (!used) return undefined;
       if (mainnet) problems.push(`${name} has no value. On mainnet each risk parameter needs an explicit value.`);
       else warnings.push(`${name} has no value. ${feature} is off.`);
       return undefined;
@@ -267,7 +309,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const reflectorId = contractId("REFLECTOR_CONTRACT_ID") ?? "";
 
   // PARAM: risk parameter, set per deployment.
-  const cronIntervalSeconds = number("CRON_INTERVAL_SECONDS", { fallback: 30, param: true, integer: true, min: 1 });
+  const cronIntervalSeconds = number("CRON_INTERVAL_SECONDS", {
+    fallback: 30,
+    param: true,
+    used: runsCycle,
+    integer: true,
+    min: 1,
+  });
   if (cronIntervalSeconds > 59 && (cronIntervalSeconds % 60 !== 0 || cronIntervalSeconds > 59 * 60)) {
     strict("CRON_INTERVAL_SECONDS must be 59 or less, or a multiple of 60 up to 3540.");
   }
@@ -275,7 +323,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const startLedgerRaw = text("START_LEDGER");
   let startLedger: number | undefined;
   if (startLedgerRaw === undefined) {
-    if (mainnet) {
+    if (mainnet && runsCycle) {
       problems.push("START_LEDGER has no value. On mainnet it is the ledger of the vault deployment transaction.");
     }
   } else if (/^[1-9][0-9]*$/.test(startLedgerRaw)) {
@@ -314,7 +362,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     .filter(Boolean);
   let engineUrl = text("STRATEGY_ENGINE_URL");
   if (engineUrl === undefined) {
-    if (mainnet) problems.push("STRATEGY_ENGINE_URL has no value. On mainnet it has no default.");
+    if (mainnet && runsCycle) problems.push("STRATEGY_ENGINE_URL has no value. On mainnet it has no default.");
     engineUrl = mainnet ? "" : TESTNET_ENGINE_URL;
   } else {
     safeUrl(
@@ -332,8 +380,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     strict("STRATEGY_ENGINE_TOKEN must have 32 characters or more, with no space and only ASCII characters.", NO_TOKEN);
     engineToken = "";
   } else if (!engineToken && mainnet) {
-    problems.push("STRATEGY_ENGINE_TOKEN has no value. On mainnet the keeper does not call the engine without it.");
-  } else if (!engineToken && !isLocalUrl(engineUrl)) {
+    if (runsCycle) {
+      problems.push("STRATEGY_ENGINE_TOKEN has no value. On mainnet the keeper does not call the engine without it.");
+    }
+  } else if (!engineToken && runsCycle && !isLocalUrl(engineUrl)) {
     warnings.push("STRATEGY_ENGINE_TOKEN has no value." + NO_TOKEN);
   }
 
@@ -350,20 +400,23 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       strict("KEEPER_OPERATOR_SECRET is not the secret key of KEEPER_OPERATOR_PUBLIC.");
     }
   }
-  if (keeperEnabled && (!operatorSecret || !operatorPublicKey)) {
+  if (keeperEnabled && !runsCycle) {
+    strict('KEEPER_ENABLED is true, but SERVICE_MODE is "api". This service runs no cycle and no keeper.');
+  }
+  if (keeperEnabled && runsCycle && (!operatorSecret || !operatorPublicKey)) {
     strict(
       "KEEPER_ENABLED is true, but KEEPER_OPERATOR_SECRET or KEEPER_OPERATOR_PUBLIC has no value. " +
         "The keeper skips each cycle."
     );
   }
-  if (keeperEnabled && !routerId) {
+  if (keeperEnabled && runsCycle && !routerId) {
     strict("KEEPER_ENABLED is true, but KEEPER_ROUTER_ID has no value. The keeper skips each cycle.");
   }
 
   // PARAM: risk parameter, set per deployment.
   let feeStroops = text("KEEPER_FEE_STROOPS");
   if (feeStroops === undefined) {
-    if (mainnet) {
+    if (mainnet && runsCycle) {
       problems.push("KEEPER_FEE_STROOPS has no value. On mainnet each risk parameter needs an explicit value.");
     }
   } else if (!/^[1-9][0-9]*$/.test(feeStroops)) {
@@ -385,27 +438,27 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     engineTimeoutMs: number("STRATEGY_ENGINE_TIMEOUT_MS", { fallback: 15_000, integer: true, min: 1 }),
     // The two percentages of an engine answer must add up to 100, with this room.
     // PARAM: risk parameter, set per deployment.
-    engineSumTolerancePct: number("KEEPER_ENGINE_SUM_TOLERANCE_PCT", { fallback: 1, param: true, min: 0, max: 100 }),
+    engineSumTolerancePct: number("KEEPER_ENGINE_SUM_TOLERANCE_PCT", { fallback: 1, param: true, used: runsCycle, min: 0, max: 100 }),
     operatorSecret,
     operatorPublicKey,
     // Rebalance only when the gap to the target is at least this large.
     // PARAM: risk parameter, set per deployment.
-    driftBps: number("KEEPER_DRIFT_BPS", { fallback: 100, param: true, min: 0, max: 10_000 }),
+    driftBps: number("KEEPER_DRIFT_BPS", { fallback: 100, param: true, used: runsCycle, min: 0, max: 10_000 }),
     // Room under the oracle price for min_amount_out.
     // PARAM: risk parameter, set per deployment.
-    slippageBps: number("KEEPER_SLIPPAGE_BPS", { fallback: 50, param: true, min: 0, max: 10_000 }),
+    slippageBps: number("KEEPER_SLIPPAGE_BPS", { fallback: 50, param: true, used: runsCycle, min: 0, max: 10_000 }),
     // PARAM: risk parameter, set per deployment.
-    deadlineSeconds: number("KEEPER_DEADLINE_SECONDS", { fallback: 120, param: true, integer: true, min: 1 }),
+    deadlineSeconds: number("KEEPER_DEADLINE_SECONDS", { fallback: 120, param: true, used: runsCycle, integer: true, min: 1 }),
     // Wait after a rejection instead of sending the same proposal again.
     // PARAM: risk parameter, set per deployment.
-    rejectBackoffSeconds: number("KEEPER_REJECT_BACKOFF_SECONDS", { fallback: 300, param: true, min: 0 }),
+    rejectBackoffSeconds: number("KEEPER_REJECT_BACKOFF_SECONDS", { fallback: 300, param: true, used: runsCycle, min: 0 }),
     // Alert about a sent but unconfirmed trade only while it is this recent.
     unconfirmedAlertHours: number("KEEPER_UNCONFIRMED_ALERT_HOURS", { fallback: 24, min: 0 }),
     confirmTimeoutMs: number("KEEPER_CONFIRM_TIMEOUT_MS", { fallback: 60_000, integer: true, min: 1 }),
     feeStroops: feeStroops ?? "1000000",
     // Points of the epoch start value above the floor (0.05 = 5 points).
     // PARAM: risk parameter, set per deployment.
-    cushionAlertPct: number("KEEPER_CUSHION_ALERT_PCT", { fallback: 0.05, param: true, min: 0, max: 1 }),
+    cushionAlertPct: number("KEEPER_CUSHION_ALERT_PCT", { fallback: 0.05, param: true, used: runsCycle, min: 0, max: 1 }),
   };
 
   // The referrer's share of the performance fee paid by a referee, in bps of that fee.
@@ -418,7 +471,26 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       min: 0,
       max: 10_000,
     }),
+    appDomain: undefined as string | undefined,
   };
+  const appDomain = text("APP_DOMAIN")?.toLowerCase();
+  if (appDomain === undefined) {
+    if (servesApi) {
+      if (mainnet) problems.push("APP_DOMAIN has no value. On mainnet the referral texts name the host of the web app.");
+      else {
+        warnings.push(
+          "APP_DOMAIN has no value. The referral claim uses the text of before, and the signed invite link is off."
+        );
+      }
+    }
+  } else if (/^(?=.{1,253}(:|$))[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$/.test(appDomain)) {
+    referral.appDomain = appDomain;
+  } else {
+    strict(
+      "APP_DOMAIN must be the host of the web app, as app.example.org, with no scheme and no path.",
+      " The referral claim uses the text of before."
+    );
+  }
 
   const telegramBotToken = text("ALERT_TELEGRAM_BOT_TOKEN") ?? "";
   const telegramChatId = text("ALERT_TELEGRAM_CHAT_ID") ?? "";
@@ -431,7 +503,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   }
   if (webhookUrl) safeUrl("ALERT_WEBHOOK_URL", webhookUrl);
   const hasChannel = Boolean(telegramBotToken && telegramChatId) || Boolean(webhookUrl);
-  if (!hasChannel) {
+  if (!hasChannel && runsCycle) {
     if (mainnet) {
       problems.push(
         "No alert channel. On mainnet set ALERT_TELEGRAM_BOT_TOKEN with ALERT_TELEGRAM_CHAT_ID, or ALERT_WEBHOOK_URL."
@@ -453,9 +525,13 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const WATCHDOG = "The watchdog";
   // PARAM: risk parameter, set per deployment.
   const cycle = {
-    alertFailedCycles: threshold("ALERT_FAILED_CYCLES", "Each alert for failures in a row (cycle_failing, engine_down)"),
+    alertFailedCycles: threshold(
+      "ALERT_FAILED_CYCLES",
+      "Each alert for failures in a row (cycle_failing, engine_down)",
+      runsCycle
+    ),
     healthStaleSeconds: threshold("HEALTH_STALE_SECONDS", "The 503 answer of /health for old data"),
-    maxSeconds: threshold("CYCLE_MAX_SECONDS", WATCHDOG),
+    maxSeconds: threshold("CYCLE_MAX_SECONDS", WATCHDOG, runsCycle),
   };
   // The watchdog must not stop a cycle that waits for the confirmation of a trade.
   if (cycle.maxSeconds !== undefined && cycle.maxSeconds * 1000 <= keeper.confirmTimeoutMs) {
@@ -465,18 +541,110 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
 
   const RECONCILE = "The position reconcile";
   // PARAM: risk parameter, set per deployment.
-  const everyCycles = threshold("RECONCILE_EVERY_CYCLES", RECONCILE);
+  const everyCycles = threshold("RECONCILE_EVERY_CYCLES", RECONCILE, runsCycle);
   const reconcile = {
     everyCycles,
     // On testnet one warning line says that the feature is off.
     addressesPerRun:
-      everyCycles === undefined && !mainnet ? undefined : threshold("RECONCILE_ADDRESSES_PER_RUN", RECONCILE),
+      everyCycles === undefined && !mainnet
+        ? undefined
+        : threshold("RECONCILE_ADDRESSES_PER_RUN", RECONCILE, runsCycle),
+  };
+
+  // The api service must hold no signing key: code that runs in it could read the key.
+  if (serviceMode === "api") {
+    const named = ["KEEPER_OPERATOR_SECRET", "REFERRAL_TREASURY_SECRET"].filter((name) => text(name) !== undefined);
+    const found = Object.keys(env).filter(
+      (name) => !named.includes(name) && StrKey.isValidEd25519SecretSeed(env[name]?.trim() ?? "")
+    );
+    const keys = named.concat(found.sort());
+    if (keys.length > 0) {
+      problems.push(
+        `SERVICE_MODE is "api", and the environment holds a signing key (${keys.join(", ")}). ` +
+          "The api service does not start with a signing key. Set the key on the worker service only."
+      );
+    }
+  }
+
+  const listedOrigins = (text("APP_ORIGINS") ?? "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  // On testnet an origin with a fault is left out, with a warning.
+  const origins: string[] = [];
+  for (const origin of servesApi ? listedOrigins : []) {
+    let fault: string | undefined;
+    try {
+      const url = new URL(origin);
+      if (url.origin !== origin) fault = "must be an origin with no path, as https://app.example.org";
+      else if (url.protocol !== "https:" && !(url.protocol === "http:" && !mainnet && isLocalUrl(origin))) {
+        fault = "must start with https://";
+      }
+    } catch {
+      fault = "is not a URL";
+    }
+    if (fault) strict(`APP_ORIGINS: one origin ${fault}.`, " The service leaves it out.");
+    else origins.push(origin);
+  }
+  if (servesApi && origins.length === 0) {
+    if (mainnet) {
+      if (listedOrigins.length === 0) problems.push("APP_ORIGINS has no value. On mainnet name each origin of the web app.");
+    } else {
+      warnings.push("APP_ORIGINS has no usable value. A browser can call the API from each origin.");
+    }
+  }
+
+  const RATE_LIMIT = "The rate limit of the API";
+  // PARAM: risk parameter, set per deployment.
+  const rateMax = threshold("API_RATE_LIMIT_MAX", RATE_LIMIT, servesApi);
+  // On testnet one warning line says that the feature is off.
+  const rateOn = rateMax !== undefined || (mainnet && servesApi);
+  const rateWriteMax = rateOn ? threshold("API_WRITE_RATE_LIMIT_MAX", RATE_LIMIT, servesApi) : undefined;
+  const rateWindow = rateOn ? threshold("API_RATE_LIMIT_WINDOW_SECONDS", RATE_LIMIT, servesApi) : undefined;
+  const rateLimit =
+    rateMax !== undefined && rateWriteMax !== undefined && rateWindow !== undefined
+      ? { max: rateMax, writeMax: rateWriteMax, windowSeconds: rateWindow }
+      : undefined;
+
+  // The caller address for the rate limit. A header counts only when the host proxy sets it and
+  // replaces a copy from the caller. "none": the address of the connection.
+  const headerRaw = text("CLIENT_ADDRESS_HEADER")?.toLowerCase();
+  let clientAddressHeader: string | undefined;
+  if (headerRaw === undefined) {
+    if (mainnet && servesApi) {
+      problems.push(
+        'CLIENT_ADDRESS_HEADER has no value. On mainnet set the header that the host proxy sets with the caller address ("x-real-ip" on Railway), or "none".'
+      );
+    } else if (rateLimit) {
+      warnings.push(
+        "CLIENT_ADDRESS_HEADER has no value, so the rate limit uses the address of the connection. " +
+          "Behind a proxy, each caller then shares one limit."
+      );
+    }
+  } else if (headerRaw === "none") {
+    clientAddressHeader = undefined;
+  } else if (/^[a-z0-9-]{1,64}$/.test(headerRaw) && headerRaw !== "x-forwarded-for") {
+    clientAddressHeader = headerRaw;
+  } else {
+    strict(
+      'CLIENT_ADDRESS_HEADER must be a header name with one address, as "x-real-ip", or "none". x-forwarded-for is refused: a caller can add entries to it.',
+      " The service uses the address of the connection."
+    );
+  }
+
+  const api = {
+    origins,
+    clientAddressHeader,
+    rateLimit,
+    // PARAM: risk parameter, set per deployment.
+    historyMaxPoints: threshold("API_HISTORY_MAX_POINTS", "The limit on the points of a history answer", servesApi),
   };
 
   if (problems.length > 0) throw new ConfigError(problems);
 
   return {
     network,
+    serviceMode,
     databaseUrl,
     rpcUrl,
     rpcTimeoutMs,
@@ -490,6 +658,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     poolAlign,
     keeper,
     referral,
+    api,
     alerts,
     cycle,
     reconcile,
@@ -507,7 +676,7 @@ function hostOf(url: string): string {
 
 /// Lines for the start log. No secret: a URL shows only its host.
 export function describeConfig(config: Config): string[] {
-  const { keeper, alerts, poolAlign, cycle, reconcile } = config;
+  const { keeper, alerts, poolAlign, cycle, reconcile, api } = config;
   const orOff = (value: number | undefined, unit: string) => (value === undefined ? "off" : `${value} ${unit}`);
   return [
     `network ${config.network}, RPC host ${hostOf(config.rpcUrl)}, RPC timeout ${config.rpcTimeoutMs} ms`,
@@ -525,5 +694,13 @@ export function describeConfig(config: Config): string[] {
     reconcile.everyCycles !== undefined && reconcile.addressesPerRun !== undefined
       ? `position reconcile every ${reconcile.everyCycles} cycles, ${reconcile.addressesPerRun} addresses for each run`
       : "position reconcile off",
+    `service mode ${config.serviceMode}, browser origins ${api.origins.length > 0 ? api.origins.join(" ") : "each origin"}, ` +
+      `caller address ${api.clientAddressHeader ? `from the header ${api.clientAddressHeader}` : "of the connection"}, ` +
+      (api.rateLimit
+        ? `rate limit ${api.rateLimit.max} reads and ${api.rateLimit.writeMax} writes for each address ` +
+          `and route in ${api.rateLimit.windowSeconds} s, `
+        : "rate limit off, ") +
+      `history points ${orOff(api.historyMaxPoints, "at most")}, ` +
+      `referral texts ${config.referral.appDomain ? `for ${config.referral.appDomain}` : "of before (no APP_DOMAIN)"}`,
   ];
 }

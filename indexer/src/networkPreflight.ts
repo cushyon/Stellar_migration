@@ -17,6 +17,8 @@ export interface PreflightSettings {
   baseAssetId: string;
   operatorPublicKey: string;
   routerId: string;
+  /// True on mainnet: the engine must refuse a request that has no token.
+  engineProbe?: boolean;
 }
 
 /// What the chain answered. A field is undefined when its read failed.
@@ -29,6 +31,8 @@ export interface PreflightFacts {
   admin?: string;
   guardian?: string;
   feeRecipient?: string;
+  /// The HTTP status of the engine for a request with no token.
+  engineStatusWithoutToken?: number;
 }
 
 export interface PreflightReport {
@@ -43,6 +47,8 @@ export interface PreflightReport {
 export interface PreflightChain {
   networkPassphrase(): Promise<string>;
   read(contractId: string, method: string): Promise<unknown>;
+  /// The HTTP status that the engine gives to a strategy request with no token.
+  engineStatusWithoutToken?(): Promise<number>;
 }
 
 const NOT_READ = "not read";
@@ -114,6 +120,12 @@ export function evaluatePreflight(settings: PreflightSettings, facts: PreflightF
     });
   }
 
+  // An engine that runs with the testnet rules accepts each caller. The keeper must not use it on mainnet.
+  if (settings.engineProbe) {
+    const status = facts.engineStatusWithoutToken;
+    equal("engine answer to a request with no token", "HTTP 401", status === undefined ? undefined : `HTTP ${status}`);
+  }
+
   const passed = rows.every((row) => row.status !== "mismatch" && row.status !== "unknown");
   return { rows, networkConfirmed, wrongNetwork, passed };
 }
@@ -176,7 +188,28 @@ export async function readPreflightFacts(
       await attempt("get_config()", () => chain.read(settings.keeperVaultId, "get_config"))
     );
   }
+  const probe = chain.engineStatusWithoutToken?.bind(chain);
+  if (settings.engineProbe && probe) {
+    facts.engineStatusWithoutToken = await attempt("engine request with no token", probe);
+  }
   return facts;
+}
+
+/// The HTTP status of the engine for a strategy request with no token. An engine
+/// with a token answers 401 before it reads the body.
+export async function engineStatusWithoutToken(
+  engineUrl: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch = fetch
+): Promise<number> {
+  const response = await fetchImpl(`${engineUrl}/strategy/stellar`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  await response.body?.cancel().catch(() => undefined);
+  return response.status;
 }
 
 /// Runs again at each call until it passes. After that it keeps its result.

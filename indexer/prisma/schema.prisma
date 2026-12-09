@@ -193,9 +193,13 @@ model AlertState {
 /// One referral code per wallet, created on demand by the API. A referred
 /// wallet writes `ref:CODE` in the memo of its first deposit.
 model ReferralCode {
-  code      String   @id
-  address   String   @unique
-  createdAt DateTime @default(now()) @map("created_at")
+  code      String    @id
+  address   String    @unique
+  createdAt DateTime  @default(now()) @map("created_at")
+  // The signed request that created the code. Null for a code of before, or a testnet code with no signature.
+  message   String?
+  signature String?
+  issuedAt  DateTime? @map("issued_at")
 
   @@map("referral_code")
 }
