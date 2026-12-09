@@ -20,8 +20,8 @@ export type StellarVaultConfig = {
   /** Onchain Soroban contract id - what the indexer API is keyed on. */
   contractId: string;
   description: string;
-  /** Protected share of the value at the start of an epoch, in basis points. */
-  floorBps: number;
+  /** The team states it: the app cannot read an audit onchain. */
+  auditStatus: "not-audited";
   asset: StellarAssetConfig;
   /** Decimals of the share token (`decimals()` of the vault): asset decimals + `decimals_offset`. */
   shareDecimals: number;
@@ -35,9 +35,10 @@ export type StellarVaultConfig = {
 
 type NetworkEntry = {
   networkPassphrase: string;
-  horizonUrl: string;
   /** Explorer page of a transaction, without the hash. */
   explorerTxUrl: string;
+  /** Explorer page of a contract, without the id. */
+  explorerContractUrl: string;
   vaults: StellarVaultConfig[];
 };
 
@@ -50,8 +51,8 @@ export type NetworkConfig = NetworkEntry & {
 export const NETWORK_ENTRIES: Record<StellarNetwork, NetworkEntry> = {
   testnet: {
     networkPassphrase: "Test SDF Network ; September 2015",
-    horizonUrl: "https://horizon-testnet.stellar.org",
     explorerTxUrl: "https://stellar.expert/explorer/testnet/tx",
+    explorerContractUrl: "https://stellar.expert/explorer/testnet/contract",
     vaults: [
       {
         ...vaultText.cushion,
@@ -59,8 +60,7 @@ export const NETWORK_ENTRIES: Record<StellarNetwork, NetworkEntry> = {
         // Testnet deployment with the STRIDE fixes (2026-11-24): XLM base and risky
         // leg, Soroswap testnet USDC as the safe leg, Reflector oracle, Soroswap adapter.
         contractId: "CAT5JPUQQAM6QBAHVTJX642S5UN3DFS5BGF3INQCNIU4OBEW4Y33FRTP",
-        // PARAM: risk parameter, set per deployment
-        floorBps: 6000,
+        auditStatus: "not-audited",
         safeSymbol: "USDC",
         safeIcon: "/icons/usdc.svg",
         asset: {
@@ -77,8 +77,8 @@ export const NETWORK_ENTRIES: Record<StellarNetwork, NetworkEntry> = {
   },
   mainnet: {
     networkPassphrase: "Public Global Stellar Network ; September 2015",
-    horizonUrl: "https://horizon.stellar.org",
     explorerTxUrl: "https://stellar.expert/explorer/public/tx",
+    explorerContractUrl: "https://stellar.expert/explorer/public/contract",
     vaults: [],
   },
 };
@@ -132,6 +132,11 @@ export function getNetworkConfig(): NetworkConfig {
 /** The explorer page of a transaction, on the network of the build. */
 export function explorerTxUrl(hash: string): string {
   return `${getNetworkConfig().explorerTxUrl}/${hash}`;
+}
+
+/** The explorer page of a contract, on the network of the build. */
+export function explorerContractUrl(contractId: string): string {
+  return `${getNetworkConfig().explorerContractUrl}/${contractId}`;
 }
 
 export function getStellarVaultConfig(vaultId: string): StellarVaultConfig | undefined {

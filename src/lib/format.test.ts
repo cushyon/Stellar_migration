@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   formatAmount,
-  formatPct,
   formatQty,
   formatRatioPct,
   formatUnits,
@@ -48,18 +47,6 @@ describe("formatQty", () => {
   });
 });
 
-describe("formatPct", () => {
-  it("shows a sign and two decimals", () => {
-    expect(formatPct(0.0514)).toBe("+5.14%");
-    expect(formatPct(-0.021)).toBe("-2.10%");
-    expect(formatPct(0)).toBe("+0.00%");
-  });
-
-  it("shows a hyphen when there is no value", () => {
-    expect(formatPct(null)).toBe("-");
-    expect(formatPct(undefined)).toBe("-");
-  });
-});
 
 describe("shortAddress", () => {
   it("keeps the first four and the last four characters", () => {

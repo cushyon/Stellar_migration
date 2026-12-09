@@ -20,13 +20,6 @@ export function formatQty(n: number, dp = 2): string {
   });
 }
 
-/** A fractional return (e.g. 0.0514) → "+5.14%" / "-2.10%" / "-" when null. */
-export function formatPct(ret: number | null | undefined): string {
-  if (ret == null) return "-";
-  const pct = ret * 100;
-  return `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
-}
-
 /** Short form of a Stellar address, e.g. "GABC...WXYZ". */
 export function shortAddress(address: string): string {
   if (address.length <= 10) return address;
