@@ -6,6 +6,10 @@ import Image from "next/image";
 import { Toaster } from "react-hot-toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Footer } from "@/components/Footer";
+import { ConfigErrorScreen } from "@/components/ConfigErrorScreen";
+import { NetworkBadge } from "@/components/NetworkBadge";
+import { networkConfigProblems } from "@/config/networkConfig";
+import { headerText } from "@/content/customerText";
 
 const StellarWalletProvider = dynamic(
   () => import("@/components/stellar/StellarWalletProvider"),
@@ -22,6 +26,10 @@ export default function StellarLayout({
 }: {
   children: React.ReactNode;
 }) {
+  if (networkConfigProblems.length > 0) {
+    return <ConfigErrorScreen problems={networkConfigProblems} />;
+  }
+
   return (
     <StellarWalletProvider>
       <TooltipProvider>
@@ -34,11 +42,14 @@ export default function StellarLayout({
                   width={280}
                   height={80}
                   priority
-                  alt="Logo"
+                  alt={headerText.logoAlt}
                   className="-translate-x-7"
                 />
               </Link>
-              <StellarConnectButton />
+              <div className="flex shrink-0 items-center gap-2">
+                <NetworkBadge />
+                <StellarConnectButton />
+              </div>
             </div>
             <main className="flex-1 flex flex-col items-center">
               <div className="w-full max-w-[1200px] p-4 flex flex-col gap-4">

@@ -1,0 +1,129 @@
+import { vaultText } from "../content/customerText";
+import {
+  applyTestnetDefaults,
+  checkNetworkConfig,
+  isStellarNetwork,
+  type NetworkConfigValues,
+  type StellarNetwork,
+} from "./networkConfigCheck";
+
+export type StellarAssetConfig = {
+  symbol: string;
+  decimals: number;
+  icon: string;
+};
+
+export type StellarVaultConfig = {
+  name: string;
+  /** URL slug for the dashboard route. */
+  vaultId: string;
+  /** Onchain Soroban contract id - what the indexer API is keyed on. */
+  contractId: string;
+  description: string;
+  /** Protected share of the value at the start of an epoch, in basis points. */
+  floorBps: number;
+  asset: StellarAssetConfig;
+  /** Decimals of the share token (`decimals()` of the vault): asset decimals + `decimals_offset`. */
+  shareDecimals: number;
+  /** Symbol of the safe leg the floor is measured in. */
+  safeSymbol: string;
+  /** Icon of the safe leg. */
+  safeIcon: string;
+};
+
+type NetworkEntry = {
+  networkPassphrase: string;
+  horizonUrl: string;
+  /** Explorer page of a transaction, without the hash. */
+  explorerTxUrl: string;
+  vaults: StellarVaultConfig[];
+};
+
+export type NetworkConfig = NetworkEntry & {
+  network: StellarNetwork;
+  rpcUrl: string;
+  indexerUrl: string;
+};
+
+export const NETWORK_ENTRIES: Record<StellarNetwork, NetworkEntry> = {
+  testnet: {
+    networkPassphrase: "Test SDF Network ; September 2015",
+    horizonUrl: "https://horizon-testnet.stellar.org",
+    explorerTxUrl: "https://stellar.expert/explorer/testnet/tx",
+    vaults: [
+      {
+        ...vaultText.cushion,
+        vaultId: "cushion",
+        // Testnet deployment with the STRIDE fixes (2026-11-24): XLM base and risky
+        // leg, Soroswap testnet USDC as the safe leg, Reflector oracle, Soroswap adapter.
+        contractId: "CAT5JPUQQAM6QBAHVTJX642S5UN3DFS5BGF3INQCNIU4OBEW4Y33FRTP",
+        // PARAM: risk parameter, set per deployment
+        floorBps: 6000,
+        safeSymbol: "USDC",
+        safeIcon: "/icons/usdc.svg",
+        asset: {
+          symbol: "XLM",
+          decimals: 7,
+          icon: "/icons/xlm.svg",
+        },
+        shareDecimals: 10,
+      },
+    ],
+  },
+  mainnet: {
+    networkPassphrase: "Public Global Stellar Network ; September 2015",
+    horizonUrl: "https://horizon.stellar.org",
+    explorerTxUrl: "https://stellar.expert/explorer/public/tx",
+    vaults: [],
+  },
+};
+
+const TESTNET_DEFAULTS = {
+  rpcUrl: "https://soroban-testnet.stellar.org",
+  indexerUrl: "http://localhost:8080",
+};
+
+export function readNetworkConfig(input: NetworkConfigValues): {
+  problems: string[];
+  warnings: string[];
+  config: NetworkConfig | null;
+} {
+  const { values, warnings } = applyTestnetDefaults(input, TESTNET_DEFAULTS);
+  const problems = checkNetworkConfig(values, NETWORK_ENTRIES);
+  const { network, rpcUrl, indexerUrl } = values;
+  if (problems.length > 0 || !isStellarNetwork(network) || !rpcUrl || !indexerUrl) {
+    return { problems, warnings, config: null };
+  }
+  return {
+    problems,
+    warnings,
+    config: {
+      ...NETWORK_ENTRIES[network],
+      network,
+      rpcUrl,
+      indexerUrl: indexerUrl.replace(/\/$/, ""),
+    },
+  };
+}
+
+// Next.js puts a value in the browser bundle only for a name that is written in full.
+const loaded = readNetworkConfig({
+  network: process.env.NEXT_PUBLIC_STELLAR_NETWORK,
+  rpcUrl: process.env.NEXT_PUBLIC_SOROBAN_RPC_URL,
+  indexerUrl: process.env.NEXT_PUBLIC_INDEXER_URL,
+});
+
+export const networkConfigProblems = loaded.problems;
+export const networkConfigWarnings = loaded.warnings;
+export const stellarNetwork = loaded.config?.network ?? null;
+
+export function getNetworkConfig(): NetworkConfig {
+  if (!loaded.config) {
+    throw new Error(`Network configuration problems:\n${networkConfigProblems.join("\n")}`);
+  }
+  return loaded.config;
+}
+
+export function getStellarVaultConfig(vaultId: string): StellarVaultConfig | undefined {
+  return getNetworkConfig().vaults.find((v) => v.vaultId === vaultId);
+}

@@ -11,14 +11,10 @@ import {
   nativeToScVal,
   Address,
 } from "@stellar/stellar-sdk";
-
-export const RPC_URL = "https://soroban-testnet.stellar.org";
-export const NETWORK_PASSPHRASE = "Test SDF Network ; September 2015";
-const HORIZON_URL = "https://horizon-testnet.stellar.org";
-const EXPLORER_TX = "https://stellar.expert/explorer/testnet/tx";
+import { getNetworkConfig } from "@/config/networkConfig";
 
 export function explorerTxUrl(hash: string): string {
-  return `${EXPLORER_TX}/${hash}`;
+  return `${getNetworkConfig().explorerTxUrl}/${hash}`;
 }
 
 /** "12.34" -> 123400000n (string math; no float drift). */
@@ -39,7 +35,9 @@ export async function fetchNativeBalance(
   address: string
 ): Promise<{ balance: number; funded: boolean }> {
   try {
-    const res = await fetch(`${HORIZON_URL}/accounts/${address}`, { cache: "no-store" });
+    const res = await fetch(`${getNetworkConfig().horizonUrl}/accounts/${address}`, {
+      cache: "no-store",
+    });
     if (res.status === 404) return { balance: 0, funded: false };
     if (!res.ok) return { balance: 0, funded: true };
     const acc = (await res.json()) as {
@@ -49,16 +47,6 @@ export async function fetchNativeBalance(
     return { balance: native ? Number(native.balance) : 0, funded: true };
   } catch {
     return { balance: 0, funded: true };
-  }
-}
-
-/** Testnet only: ask Friendbot to create and fund the account with test XLM. */
-export async function fundWithFriendbot(address: string): Promise<boolean> {
-  try {
-    const res = await fetch(`https://friendbot.stellar.org/?addr=${encodeURIComponent(address)}`);
-    return res.ok;
-  } catch {
-    return false;
   }
 }
 
@@ -78,7 +66,8 @@ export async function invokeVault(
   method: "deposit" | "withdraw",
   opts: { contractId: string; caller: string; amountBase: bigint }
 ): Promise<{ hash: string }> {
-  const server = new rpc.Server(RPC_URL);
+  const { rpcUrl, networkPassphrase } = getNetworkConfig();
+  const server = new rpc.Server(rpcUrl);
   const account = await server.getAccount(opts.caller);
   const contract = new Contract(opts.contractId);
 
@@ -90,7 +79,7 @@ export async function invokeVault(
 
   const tx = new TransactionBuilder(account, {
     fee: BASE_FEE,
-    networkPassphrase: NETWORK_PASSPHRASE,
+    networkPassphrase,
   })
     .addOperation(contract.call(method, ...args))
     .setTimeout(120)
@@ -106,11 +95,11 @@ export async function invokeVault(
 
   const { StellarWalletsKit } = await import("@creit-tech/stellar-wallets-kit");
   const { signedTxXdr } = await StellarWalletsKit.signTransaction(prepared.toXDR(), {
-    networkPassphrase: NETWORK_PASSPHRASE,
+    networkPassphrase,
     address: opts.caller,
   });
 
-  const signed = TransactionBuilder.fromXDR(signedTxXdr, NETWORK_PASSPHRASE);
+  const signed = TransactionBuilder.fromXDR(signedTxXdr, networkPassphrase);
   const sent = await server.sendTransaction(signed);
   if (sent.status === "ERROR") {
     throw new Error(`Submission failed (${sent.status}).`);

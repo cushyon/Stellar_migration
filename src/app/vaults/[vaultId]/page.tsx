@@ -1,10 +1,11 @@
 "use client";
 
 import { use, useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   getStellarVaultConfig,
   type StellarVaultConfig,
-} from "@/constants/stellarVaults";
+} from "@/config/networkConfig";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Input } from "@/components/ui/input";
@@ -28,9 +29,14 @@ import {
   StaleQuoteError,
   toBaseUnits,
   fetchNativeBalance,
-  fundWithFriendbot,
   explorerTxUrl,
 } from "@/services/vaultTx";
+
+// The literal test keeps the faucet out of a mainnet bundle.
+const TestnetFaucetButton =
+  process.env.NEXT_PUBLIC_STELLAR_NETWORK !== "mainnet"
+    ? dynamic(() => import("@/components/TestnetFaucetButton"), { ssr: false })
+    : null;
 
 type ContentTab = "VaultPerformance" | "UserPerformance";
 
@@ -304,13 +310,6 @@ function DepositWithdrawForm({
     };
   }, [address, txStatus, funding]);
 
-  const requestTestXlm = async () => {
-    if (!address) return;
-    setFunding(true);
-    await fundWithFriendbot(address);
-    setFunding(false);
-  };
-
   const positionValue =
     stats && position
       ? (Number(BigInt(position.shares)) * stats.sharePrice) / 10 ** decimals
@@ -447,19 +446,8 @@ function DepositWithdrawForm({
         </div>
 
         {/* A wallet with no testnet XLM cannot deposit: offer the faucet. */}
-        {connected && isDeposit && !walletFunded && (
-          <div className="flex flex-col gap-2 rounded border border-neutral-700 bg-neutral-900 p-3 text-xs">
-            <span className="text-gray-300">
-              This wallet holds no XLM on Stellar testnet yet.
-            </span>
-            <button
-              onClick={requestTestXlm}
-              disabled={funding}
-              className="self-start rounded-sm bg-[#2a3142] px-2 py-1 text-gray-200 hover:bg-[#343c52] disabled:opacity-50"
-            >
-              {funding ? "Asking Friendbot..." : "Get 10,000 test XLM from Friendbot"}
-            </button>
-          </div>
+        {TestnetFaucetButton && connected && address && isDeposit && !walletFunded && (
+          <TestnetFaucetButton address={address} funding={funding} onFundingChange={setFunding} />
         )}
         {connected && isDeposit && walletFunded && amount > maxAmount && amount > 0 && (
           <p className="text-xs text-red-400">

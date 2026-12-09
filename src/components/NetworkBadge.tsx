@@ -1,0 +1,15 @@
+import { getNetworkConfig } from "@/config/networkConfig";
+import { networkBadgeText } from "@/content/customerText";
+
+export function NetworkBadge() {
+  const text = networkBadgeText[getNetworkConfig().network];
+  return (
+    <span
+      title={text.hover}
+      className="shrink-0 whitespace-nowrap rounded-full border border-neutral-700 px-2 py-0.5 text-xs text-gray-300"
+    >
+      {text.label}
+      <span className="sr-only"> {text.hover}</span>
+    </span>
+  );
+}

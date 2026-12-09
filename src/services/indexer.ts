@@ -2,8 +2,9 @@
  * Client for the Cushion indexer API (D3). The dashboard reads vault metrics
  * from indexed Postgres here - not live RPC - for sub-second, consistent stats.
  */
-const BASE =
-  process.env.NEXT_PUBLIC_INDEXER_URL?.replace(/\/$/, "") ?? "http://localhost:8080";
+import { getNetworkConfig } from "@/config/networkConfig";
+
+const base = () => getNetworkConfig().indexerUrl;
 
 export interface VaultStats {
   vaultId: string;
@@ -52,7 +53,7 @@ export async function fetchVaultHistory(
   range: string
 ): Promise<VaultHistoryPoint[]> {
   try {
-    const res = await fetch(`${BASE}/vaults/${contractId}/history?range=${range}`, {
+    const res = await fetch(`${base()}/vaults/${contractId}/history?range=${range}`, {
       cache: "no-store",
     });
     if (!res.ok) return [];
@@ -79,7 +80,7 @@ export async function fetchUserPositionHistory(
 ): Promise<PositionHistoryPoint[]> {
   try {
     const res = await fetch(
-      `${BASE}/users/${address}/vaults/${contractId}/history?range=${range}`,
+      `${base()}/users/${address}/vaults/${contractId}/history?range=${range}`,
       { cache: "no-store" }
     );
     if (!res.ok) return [];
@@ -91,7 +92,7 @@ export async function fetchUserPositionHistory(
 
 export async function fetchPriceHistory(symbol: string, days: number): Promise<PricePoint[]> {
   try {
-    const res = await fetch(`${BASE}/prices/${symbol}?days=${days}`, { cache: "no-store" });
+    const res = await fetch(`${base()}/prices/${symbol}?days=${days}`, { cache: "no-store" });
     if (!res.ok) return [];
     return (await res.json()) as PricePoint[];
   } catch {
@@ -101,7 +102,7 @@ export async function fetchPriceHistory(symbol: string, days: number): Promise<P
 
 export async function fetchVaultStats(contractId: string): Promise<VaultStats | null> {
   try {
-    const res = await fetch(`${BASE}/vaults/${contractId}/stats`, { cache: "no-store" });
+    const res = await fetch(`${base()}/vaults/${contractId}/stats`, { cache: "no-store" });
     if (!res.ok) return null;
     return (await res.json()) as VaultStats;
   } catch {
@@ -111,7 +112,7 @@ export async function fetchVaultStats(contractId: string): Promise<VaultStats | 
 
 export async function fetchUserPositions(address: string): Promise<UserPosition[]> {
   try {
-    const res = await fetch(`${BASE}/users/${address}/positions`, { cache: "no-store" });
+    const res = await fetch(`${base()}/users/${address}/positions`, { cache: "no-store" });
     if (!res.ok) return [];
     return (await res.json()) as UserPosition[];
   } catch {
@@ -154,7 +155,7 @@ export interface StrategyRun {
 /** Latest risk picture of the vault. Null while the keeper has written none. */
 export async function fetchVaultRisk(contractId: string): Promise<VaultRisk | null> {
   try {
-    const res = await fetch(`${BASE}/vaults/${contractId}/risk`, { cache: "no-store" });
+    const res = await fetch(`${base()}/vaults/${contractId}/risk`, { cache: "no-store" });
     if (!res.ok) return null;
     const body = (await res.json()) as { latest: VaultRisk };
     return body.latest;
@@ -171,7 +172,7 @@ export async function fetchStrategyRuns(
 ): Promise<StrategyRun[]> {
   try {
     const query = `limit=${limit}${tradesOnly ? "&trades=1" : ""}`;
-    const res = await fetch(`${BASE}/vaults/${contractId}/strategy-runs?${query}`, {
+    const res = await fetch(`${base()}/vaults/${contractId}/strategy-runs?${query}`, {
       cache: "no-store",
     });
     if (!res.ok) return [];
@@ -210,7 +211,7 @@ export interface ReferralSummary {
 /** The referral code of a wallet. The indexer creates it on the first call. */
 export async function fetchReferralCode(address: string): Promise<string | null> {
   try {
-    const res = await fetch(`${BASE}/referrals/code/${address}`, { cache: "no-store" });
+    const res = await fetch(`${base()}/referrals/code/${address}`, { cache: "no-store" });
     if (!res.ok) return null;
     return ((await res.json()) as { code: string }).code;
   } catch {
@@ -220,7 +221,7 @@ export async function fetchReferralCode(address: string): Promise<string | null>
 
 export async function fetchReferralSummary(address: string): Promise<ReferralSummary | null> {
   try {
-    const res = await fetch(`${BASE}/users/${address}/referrals`, { cache: "no-store" });
+    const res = await fetch(`${base()}/users/${address}/referrals`, { cache: "no-store" });
     if (!res.ok) return null;
     return (await res.json()) as ReferralSummary;
   } catch {
@@ -235,7 +236,7 @@ export async function fetchReferralMessage(
   code: string
 ): Promise<{ issuedAt: number; message: string } | null> {
   try {
-    const url = `${BASE}/referrals/message?vault=${vault}&address=${address}&code=${code}`;
+    const url = `${base()}/referrals/message?vault=${vault}&address=${address}&code=${code}`;
     const res = await fetch(url, { cache: "no-store" });
     if (!res.ok) return null;
     return (await res.json()) as { issuedAt: number; message: string };
@@ -253,7 +254,7 @@ export async function postReferralClaim(input: {
   signature: string;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const res = await fetch(`${BASE}/referrals/claim`, {
+    const res = await fetch(`${base()}/referrals/claim`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
