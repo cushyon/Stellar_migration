@@ -2,7 +2,7 @@
 //!
 //! Schema is a frozen interface contract - the offchain indexer is built
 //! against the exact topics/data below. Any change here is an indexer change;
-//! flag it loudly. See README "Event schema" / plan Appendix A.
+//! flag it loudly. See README "Event schema".
 //!
 //! `data_format = "vec"` makes each event's non-topic fields an ordered
 //! `Vec<Val>`, mirroring the locked tuple schema (e.g. `(assets, shares)`).
@@ -176,11 +176,10 @@ pub struct CodeLocked {
     pub admin: Address,
 }
 
-// NOTE: there is intentionally no `circuit_broken` event. The oracle
-// deviation/staleness halt is a revert (see oracle::get_safe_price), and
-// Soroban rolls back events on revert - so such an event could never be
-// durably indexed. The durable signal is the OracleDeviation/OracleStale
-// error code on the failed transaction.
+// NOTE: there is intentionally no `circuit_broken` event. A price halt is a
+// revert (see oracle::Prices::price), and Soroban drops the events of a failed
+// transaction, so such an event could never be indexed. The durable signal is
+// the error code (40, 41, 42 or 51) of the failed transaction.
 
 // ---------------------------------------------------------------------------
 // Thin emit helpers - keep call sites in lib.rs/strategy.rs clean and centralize

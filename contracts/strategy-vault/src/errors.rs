@@ -43,7 +43,7 @@ pub enum VaultError {
     /// `lock_code` has run: the code of the vault cannot change again.
     CodeLocked = 36,
 
-    // Oracle / circuit breaker (40-43)
+    // Oracle, value floor and epoch (40-51)
     OracleStale = 40,
     OracleDeviation = 41,
     PriceUnavailable = 42,
@@ -54,7 +54,8 @@ pub enum VaultError {
     /// trade may add risk and deposits are closed. Trades into the safe asset
     /// stay allowed.
     StrategyStopped = 44,
-    /// No epoch has been started, so there is no floor to check against.
+    /// No epoch is live: the admin has not started one, or the last share was
+    /// burned.
     EpochNotStarted = 45,
     /// An epoch is active. It cannot restart before its stop is recorded, and
     /// its safe asset cannot change.

@@ -59,7 +59,7 @@ pub struct StrategyConfig {
     /// tighter, never looser. PARAM: risk parameter, set per deployment.
     pub max_slippage_bps: u32,
 
-    // --- Value floor (Decision 3, revised 2026-09-27) ---------------------
+    // --- Value floor -------------------------------------------------------
     /// The safe leg of the strategy (for the product: USDC, while the base
     /// asset XLM is the risky leg). Share value and the floor are measured in
     /// this asset. It must be in `allowed_tokens`. It may equal the base asset
@@ -79,9 +79,9 @@ pub struct StrategyConfig {
     /// PARAM: risk parameter, set per deployment.
     pub restart_delay: u64,
 
-    // --- Oracle / circuit breaker (Decision 4) ----------------------------
-    /// Reflector (SEP-40) oracle contract id, used for NAV pricing and the
-    /// `min_amount_out` / floor checks. The vault never accepts an
+    // --- Oracle / circuit breaker ------------------------------------------
+    /// Reflector (SEP-40) oracle contract id, used for the NAV, the oracle
+    /// slippage cap and the floor checks. The vault never accepts an
     /// executor-supplied price.
     pub reflector_id: Address,
     /// Maps each token address (base + risky) to its Reflector ticker symbol.
@@ -96,7 +96,7 @@ pub struct StrategyConfig {
     /// PARAM: risk parameter, set per deployment.
     pub staleness: u64,
 
-    // --- Inflation protection (Decision 2) --------------------------------
+    // --- Inflation protection ----------------------------------------------
     /// Virtual-share offset exponent: the share-supply term in the conversion
     /// math is `total_supply + 10^decimals_offset` (the asset term is `+1`),
     /// per OZ ERC-4626. Hardening over the weakest setting (0). It cannot
@@ -104,7 +104,7 @@ pub struct StrategyConfig {
     /// PARAM: risk parameter, set per deployment.
     pub decimals_offset: u32,
 
-    // --- Fees (Decision 6) ------------------------------------------------
+    // --- Fees --------------------------------------------------------------
     // Accrued by `fees.rs`. A zero-fee vault sets both to 0, as an explicit
     // onchain choice rather than a silent omission.
     /// Management fee, bps of the NAV per year. PARAM: risk parameter, set per deployment.
@@ -140,9 +140,9 @@ pub const USER_TTL_TARGET: u32 = 3_110_400;
 const _: () = assert!(INSTANCE_TTL_THRESHOLD < INSTANCE_TTL_TARGET);
 const _: () = assert!(USER_TTL_THRESHOLD < USER_TTL_TARGET);
 
-/// Extend the instance and the code of the vault. Only a call that the
-/// operator, the admin or the guardian signs calls it, so a user never pays
-/// the rent of the code.
+/// Extend the instance and the code of the vault. Only the constructor,
+/// `accept_admin` and a call that the operator, the admin or the guardian
+/// signs call it, so a user never pays the rent of the code.
 pub fn bump_instance(e: &Env) {
     e.storage()
         .instance()
