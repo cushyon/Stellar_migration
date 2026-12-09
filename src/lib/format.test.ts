@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAmount, formatPct, formatQty, fromBaseUnits } from "./format";
+import { formatAmount, formatPct, formatQty, fromBaseUnits, shortAddress } from "./format";
 
 describe("fromBaseUnits", () => {
   it("divides the base units by ten to the power of the decimals", () => {
@@ -49,5 +49,12 @@ describe("formatPct", () => {
   it("shows a hyphen when there is no value", () => {
     expect(formatPct(null)).toBe("-");
     expect(formatPct(undefined)).toBe("-");
+  });
+});
+
+describe("shortAddress", () => {
+  it("keeps the first four and the last four characters", () => {
+    expect(shortAddress("GC3ODFHC32QZKAR3FQWSKZHH5QWN5ZDDYS5KLCH5FNDDRXRAVMMH2OX5")).toBe("GC3O...2OX5");
+    expect(shortAddress("GABC")).toBe("GABC");
   });
 });

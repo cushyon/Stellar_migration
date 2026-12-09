@@ -1,6 +1,6 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
-import { checkNetworkConfig, isContractId } from "./networkConfigCheck";
+import { checkNetworkConfig, isContractId, rpcPassphraseProblem } from "./networkConfigCheck";
 
 const VAULT = "CAT5JPUQQAM6QBAHVTJX642S5UN3DFS5BGF3INQCNIU4OBEW4Y33FRTP";
 const entries = {
@@ -98,5 +98,26 @@ describe("isContractId", () => {
       expect(isContractId(sample), sample).toBe(StrKey.isValidContract(sample));
     }
     expect(isContractId(VAULT)).toBe(true);
+  });
+});
+
+describe("rpcPassphraseProblem", () => {
+  const TESTNET = "Test SDF Network ; September 2015";
+  const PUBLIC = "Public Global Stellar Network ; September 2015";
+
+  it("gives no problem for the passphrase of the configuration", () => {
+    expect(rpcPassphraseProblem(TESTNET, TESTNET)).toBeNull();
+  });
+
+  it("gives a problem for another passphrase", () => {
+    expect(rpcPassphraseProblem(TESTNET, PUBLIC)).toBe(
+      `The RPC reports the network "${PUBLIC}". The configuration has "${TESTNET}".`
+    );
+  });
+
+  it("gives no problem when the RPC gave no passphrase", () => {
+    for (const reported of [undefined, null, "", 30, {}]) {
+      expect(rpcPassphraseProblem(TESTNET, reported)).toBeNull();
+    }
   });
 });

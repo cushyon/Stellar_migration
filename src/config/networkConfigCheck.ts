@@ -127,3 +127,9 @@ export function checkNetworkConfig(
   }
   return problems;
 }
+
+/** A problem only when the RPC reports another passphrase. No answer is not a mismatch. */
+export function rpcPassphraseProblem(expected: string, reported: unknown): string | null {
+  if (typeof reported !== "string" || reported === "" || reported === expected) return null;
+  return `The RPC reports the network "${reported}". The configuration has "${expected}".`;
+}

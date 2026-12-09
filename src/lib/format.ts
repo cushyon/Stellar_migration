@@ -26,3 +26,9 @@ export function formatPct(ret: number | null | undefined): string {
   const pct = ret * 100;
   return `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
 }
+
+/** Short form of a Stellar address, e.g. "GABC...WXYZ". */
+export function shortAddress(address: string): string {
+  if (address.length <= 10) return address;
+  return `${address.slice(0, 4)}...${address.slice(-4)}`;
+}

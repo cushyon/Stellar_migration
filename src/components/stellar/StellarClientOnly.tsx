@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import useStellarWalletStore from "@/stores/useStellarWalletStore";
+import { getNetworkConfig } from "@/config/networkConfig";
 
 /**
  * Client-only component that initialises the Stellar Wallets Kit.
@@ -21,7 +22,7 @@ export default function StellarClientOnly({
     initialized.current = true;
 
     (async () => {
-      const [{ StellarWalletsKit, KitEventType }, { defaultModules }] =
+      const [{ StellarWalletsKit, KitEventType, Networks }, { defaultModules }] =
         await Promise.all([
           import("@creit-tech/stellar-wallets-kit"),
           import("@creit-tech/stellar-wallets-kit/modules/utils"),
@@ -29,6 +30,7 @@ export default function StellarClientOnly({
 
       StellarWalletsKit.init({
         modules: defaultModules(),
+        network: getNetworkConfig().network === "mainnet" ? Networks.PUBLIC : Networks.TESTNET,
       });
 
       StellarWalletsKit.on(KitEventType.STATE_UPDATED, (event) => {

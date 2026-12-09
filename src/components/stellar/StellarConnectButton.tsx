@@ -9,11 +9,7 @@ import {
 } from "@/components/ui/popover";
 import { LogOut } from "lucide-react";
 import useStellarWalletStore from "@/stores/useStellarWalletStore";
-
-function abbreviateStellarAddress(address: string): string {
-  if (address.length <= 10) return address;
-  return `${address.slice(0, 4)}...${address.slice(-4)}`;
-}
+import { shortAddress } from "@/lib/format";
 
 /**
  * SSR-safe: the kit is only loaded via dynamic import() inside event handlers,
@@ -58,7 +54,7 @@ export default function StellarConnectButton({
         >
           {!connected && <span>Connect</span>}
           {connected && address && (
-            <span>{abbreviateStellarAddress(address)}</span>
+            <span>{shortAddress(address)}</span>
           )}
         </Button>
       </PopoverTrigger>
@@ -66,7 +62,7 @@ export default function StellarConnectButton({
         <PopoverContent className="mr-2 w-40">
           <div className="flex flex-row gap-2 justify-between items-center">
             <div className="flex-1">
-              {abbreviateStellarAddress(address)}
+              {shortAddress(address)}
             </div>
             <button
               onClick={handleDisconnect}

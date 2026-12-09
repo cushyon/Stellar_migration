@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import Image from "next/image";
@@ -10,6 +11,7 @@ import { ConfigErrorScreen } from "@/components/ConfigErrorScreen";
 import { NetworkBadge } from "@/components/NetworkBadge";
 import { networkConfigProblems } from "@/config/networkConfig";
 import { headerText } from "@/content/customerText";
+import { checkRpcNetwork } from "@/services/rpcNetworkCheck";
 
 const StellarWalletProvider = dynamic(
   () => import("@/components/stellar/StellarWalletProvider"),
@@ -26,8 +28,19 @@ export default function StellarLayout({
 }: {
   children: React.ReactNode;
 }) {
-  if (networkConfigProblems.length > 0) {
-    return <ConfigErrorScreen problems={networkConfigProblems} />;
+  const [rpcProblems, setRpcProblems] = useState<string[]>([]);
+
+  // One read of the RPC passphrase after load. A call that fails changes nothing.
+  useEffect(() => {
+    if (networkConfigProblems.length > 0) return;
+    checkRpcNetwork().then((problem) => {
+      if (problem) setRpcProblems([problem]);
+    });
+  }, []);
+
+  const problems = networkConfigProblems.length > 0 ? networkConfigProblems : rpcProblems;
+  if (problems.length > 0) {
+    return <ConfigErrorScreen problems={problems} />;
   }
 
   return (

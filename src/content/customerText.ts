@@ -35,3 +35,10 @@ export const testnetFaucetText = {
   busy: "Asking Friendbot...",
   button: "Get 10,000 test XLM from Friendbot",
 };
+
+export const walletText = {
+  otherNetwork: (network: string) =>
+    `Your wallet is set to another Stellar network. Please switch it to ${network}, then try again.`,
+  unusableSignature: (shortAddress: string) =>
+    `This signature could not be used, so no transaction took place and no fee was charged. This usually means that the wallet is on another network, or on another account than ${shortAddress}. Please check both, then try again.`,
+};

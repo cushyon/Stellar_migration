@@ -12,6 +12,14 @@ import {
   Address,
 } from "@stellar/stellar-sdk";
 import { getNetworkConfig } from "@/config/networkConfig";
+import { configErrorText } from "@/content/customerText";
+import { rpcNetworkProblem } from "./rpcNetworkCheck";
+import {
+  assertWalletNetwork,
+  checkSignedTransaction,
+  isBadAuth,
+  unusableSignatureError,
+} from "./walletSigning";
 
 export function explorerTxUrl(hash: string): string {
   return `${getNetworkConfig().explorerTxUrl}/${hash}`;
@@ -66,6 +74,9 @@ export async function invokeVault(
   method: "deposit" | "withdraw",
   opts: { contractId: string; caller: string; amountBase: bigint }
 ): Promise<{ hash: string }> {
+  // No transaction when the RPC or the wallet is on another network.
+  if (rpcNetworkProblem()) throw new Error(configErrorText.title);
+  await assertWalletNetwork();
   const { rpcUrl, networkPassphrase } = getNetworkConfig();
   const server = new rpc.Server(rpcUrl);
   const account = await server.getAccount(opts.caller);
@@ -94,14 +105,15 @@ export async function invokeVault(
   }
 
   const { StellarWalletsKit } = await import("@creit-tech/stellar-wallets-kit");
-  const { signedTxXdr } = await StellarWalletsKit.signTransaction(prepared.toXDR(), {
+  const { signedTxXdr } = await StellarWalletsKit.signTransaction(prepared.toXdr(), {
     networkPassphrase,
     address: opts.caller,
   });
 
-  const signed = TransactionBuilder.fromXDR(signedTxXdr, networkPassphrase);
+  const signed = checkSignedTransaction(prepared, signedTxXdr, opts.caller);
   const sent = await server.sendTransaction(signed);
   if (sent.status === "ERROR") {
+    if (isBadAuth(sent.errorResult)) throw unusableSignatureError(opts.caller);
     throw new Error(`Submission failed (${sent.status}).`);
   }
 

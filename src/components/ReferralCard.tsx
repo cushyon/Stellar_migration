@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { getNetworkConfig } from "@/config/networkConfig";
 import { formatQty } from "@/lib/format";
 import { explorerTxUrl } from "@/services/vaultTx";
+import { assertWalletNetwork } from "@/services/walletSigning";
 import {
   fetchReferralCode,
   fetchReferralMessage,
@@ -81,8 +83,12 @@ export function ReferralCard({
     try {
       const asked = await fetchReferralMessage(contractId, address, pendingCode);
       if (!asked) throw new Error("the indexer did not answer");
+      await assertWalletNetwork();
       const { StellarWalletsKit } = await import("@creit-tech/stellar-wallets-kit");
-      const { signedMessage } = await StellarWalletsKit.signMessage(asked.message, { address });
+      const { signedMessage } = await StellarWalletsKit.signMessage(asked.message, {
+        networkPassphrase: getNetworkConfig().networkPassphrase,
+        address,
+      });
       const result = await postReferralClaim({
         vault: contractId,
         address,
