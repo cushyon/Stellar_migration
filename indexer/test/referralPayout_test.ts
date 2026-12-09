@@ -111,9 +111,12 @@ describe("payout runs, with a database", { skip: url ? false : "TEST_DATABASE_UR
     const sent = new Map<string, { referrer: string; shares: bigint; validUntil: number }>();
     const balances = new Map<string, bigint>([[payer, 10_000n]]);
     const prepared: string[] = [];
+    // The three referees of `seed` hold 1000 shares each, and no other address holds shares.
+    const supply = { value: 3000n };
     const chain: PayoutChain = {
       latestLedger: async () => ledger,
       balance: async (_v, address) => balances.get(address) ?? 1000n,
+      totalSupply: async () => supply.value,
       async outcome(h) {
         const tx = sent.get(h);
         if (tx && result === "success") return { status: "success", ledger: 1001, transfers: [{ contract: vault, from: payer, to: tx.referrer, amount: tx.shares }] };
@@ -146,7 +149,7 @@ describe("payout runs, with a database", { skip: url ? false : "TEST_DATABASE_UR
       },
       pollMs: 5000,
     };
-    return { chain, sender, options, balances, prepared, sent, advance: (ms: number) => (nowMs += ms) };
+    return { chain, sender, options, balances, supply, prepared, sent, advance: (ms: number) => (nowMs += ms) };
   }
 
   beforeEach(() => (log.lines = []));
@@ -301,6 +304,30 @@ describe("payout runs, with a database", { skip: url ? false : "TEST_DATABASE_UR
     const plan = await planPayouts(db, w.chain, { vault, minHoldingSeconds: 3600 }, START);
     assert.deepEqual(plan.batches, []);
     assert.deepEqual(plan.held.map((h) => h.reason.split(",")[0]), ["first deposit 60 s ago", "onchain balance 999"]);
+  });
+
+  test("a sum of the stored positions that is not the onchain supply blocks the run", async () => {
+    const { vault } = await seed();
+    const w = world(vault, account(), "success");
+    // A holder that the stored event history does not know: the onchain supply is above the sum.
+    w.supply.value = 3500n;
+    const report = await runPayouts(db, w.chain, w.sender, { vault, minHoldingSeconds: undefined }, { send: true, ...w.options }, log);
+    assert.equal(report.status, "blocked");
+    assert.match(report.message, /the sum of the stored positions is 3000, and the onchain total_supply is 3500/);
+    assert.equal(w.prepared.length, 0);
+    assert.equal(await db.referralPayout.count({ where: { vault } }), 0);
+    // The dry run says the same.
+    assert.match((await planPayouts(db, w.chain, { vault, minHoldingSeconds: undefined }, START)).blocked ?? "", /is not proven/);
+
+    // With no reward to pay, the run reads no supply and is not blocked.
+    await db.referralReward.updateMany({ where: { vault }, data: { status: "paid" } });
+    assert.equal((await planPayouts(db, w.chain, { vault, minHoldingSeconds: undefined }, START)).blocked, null);
+
+    // The sum is the supply again: the run pays.
+    await db.referralReward.updateMany({ where: { vault }, data: { status: "pending" } });
+    w.supply.value = 3000n;
+    const paid = await runPayouts(db, w.chain, w.sender, { vault, minHoldingSeconds: undefined }, { send: true, ...w.options }, log);
+    assert.deepEqual([paid.status, paid.paid], ["done", 2]);
   });
 
   test("an open ingest gap blocks the run, and a payer with too few shares sends nothing", async () => {

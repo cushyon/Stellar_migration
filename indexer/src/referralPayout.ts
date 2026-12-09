@@ -11,6 +11,7 @@ import {
   nativeToScVal,
   rpc,
   scValToNative,
+  type xdr,
 } from "@stellar/stellar-sdk";
 import { assertSafeUrl } from "./configFromEnv.js";
 import { eventOf } from "./referralProof.js";
@@ -35,6 +36,8 @@ export interface PayoutChain {
   latestLedger(): Promise<number>;
   /// The vault share balance of an address.
   balance(vault: string, address: string): Promise<bigint>;
+  /// The share supply of the vault.
+  totalSupply(vault: string): Promise<bigint>;
   outcome(hash: string): Promise<Outcome>;
 }
 
@@ -184,7 +187,9 @@ export async function applyOutcome(
 
 /// The rewards that a run can pay now. A reward is paid when it is `pending`, its referee made its
 /// first deposit at least `minHoldingSeconds` ago, and the onchain balance of the referee is equal to
-/// the stored position. Nothing is paid while a batch is open, or while the positions are not proven.
+/// the stored position. Nothing is paid while a batch is open, or while the positions are not proven:
+/// an open row of `ingest_gap` or `position_correction`, or a sum of the stored positions that is not
+/// the onchain `total_supply`. The supply of each reward is that sum at its fee event.
 export async function planPayouts(db: PrismaClient, chain: PayoutChain, rules: PayoutRules, now: Date): Promise<PayoutPlan> {
   const vault = rules.vault;
   const open = await db.referralPayout.findMany({ where: { vault, status: { in: ["sending", "unknown"] } }, orderBy: { id: "asc" } });
@@ -200,6 +205,19 @@ export async function planPayouts(db: PrismaClient, chain: PayoutChain, rules: P
     };
   }
   const rewards = await db.referralReward.findMany({ where: { vault, status: "pending", payoutId: null }, orderBy: { id: "asc" } });
+  if (rewards.length > 0) {
+    const sum = BigInt((await db.userPosition.aggregate({ where: { vault }, _sum: { shares: true } }))._sum.shares?.toFixed(0) ?? "0");
+    const supply = await chain.totalSupply(vault);
+    if (sum !== supply) {
+      return {
+        blocked:
+          `the sum of the stored positions is ${sum}, and the onchain total_supply is ${supply}, so the supply of the rewards is not proven. ` +
+          "Run the plan again after the next ingest cycle. If the difference stays, the stored event history has a hole.",
+        batches: [],
+        held: [],
+      };
+    }
+  }
   const referees = [...new Set(rewards.map((r) => r.referee))];
   const referrals = await db.referral.findMany({ where: { vault, referee: { in: referees } } });
   const positions = await db.userPosition.findMany({ where: { vault, address: { in: referees } } });
@@ -532,17 +550,21 @@ const addressArg = (address: string) => new Address(address).toScVal();
 /// The chain reads of a payout, on an RPC server.
 export function rpcPayoutChain(server: rpc.Server, passphrase: string): PayoutChain {
   const reader = Keypair.random().publicKey();
+  /// One read of a share amount of the vault, by simulation.
+  const read = async (vault: string, fn: string, ...args: xdr.ScVal[]): Promise<bigint> => {
+    const tx = new TransactionBuilder(new Account(reader, "0"), { fee: BASE_FEE, networkPassphrase: passphrase })
+      .addOperation(new Contract(vault).call(fn, ...args))
+      .setTimeout(30)
+      .build();
+    const sim = await server.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) throw new Error(`simulate ${fn} failed: ${sim.error}`);
+    if (!sim.result?.retval) throw new Error(`simulate ${fn} gave no value`);
+    return BigInt(scValToNative(sim.result.retval) as bigint);
+  };
   return {
     latestLedger: async () => (await server.getLatestLedger()).sequence,
-    async balance(vault, address) {
-      const tx = new TransactionBuilder(new Account(reader, "0"), { fee: BASE_FEE, networkPassphrase: passphrase })
-        .addOperation(new Contract(vault).call("balance", addressArg(address)))
-        .setTimeout(30)
-        .build();
-      const sim = await server.simulateTransaction(tx);
-      if (rpc.Api.isSimulationError(sim)) throw new Error(`simulate balance failed: ${sim.error}`);
-      return BigInt((sim.result?.retval ? scValToNative(sim.result.retval) : 0) as bigint);
-    },
+    balance: (vault, address) => read(vault, "balance", addressArg(address)),
+    totalSupply: (vault) => read(vault, "total_supply"),
     async outcome(hash) {
       const got = await server.getTransaction(hash);
       if (got.status === rpc.Api.GetTransactionStatus.SUCCESS) {
