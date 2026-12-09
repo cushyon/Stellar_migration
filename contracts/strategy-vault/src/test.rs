@@ -17,26 +17,45 @@ use stellar_contract_utils::pausable;
 
 // ---------------------------------------------------------------------------
 // Mock Reflector oracle - matches the SEP-40 surface the vault calls
-// (lastprice / twap). `set` configures the returned quote; an unconfigured
-// instance returns None (→ PriceUnavailable).
+// (lastprice / prices). `prices` has the shape of the real feed: `records + 1`
+// records, newest first, one round apart, and the newest equals `lastprice`.
+// An unconfigured symbol returns None (→ PriceUnavailable).
 // ---------------------------------------------------------------------------
+
+/// Round time of the Reflector feed, in seconds.
+const ROUND_SECS: u64 = 300;
 
 #[contract]
 pub struct MockReflector;
 
 #[contractimpl]
 impl MockReflector {
-    /// Configure a symbol's lastprice + recent-price mean (deviation reference)
-    /// + timestamp.
+    /// Configure a symbol's lastprice + timestamp, and the price `hist` of each
+    /// older record.
     pub fn set(e: Env, sym: Symbol, price: i128, hist: i128, ts: u64) {
         let mut lp: Map<Symbol, PriceData> =
             e.storage().instance().get(&symbol_short!("LP")).unwrap_or(Map::new(&e));
         let mut h: Map<Symbol, i128> =
             e.storage().instance().get(&symbol_short!("H")).unwrap_or(Map::new(&e));
         lp.set(sym.clone(), PriceData { price, timestamp: ts });
-        h.set(sym, hist);
+        h.set(sym.clone(), hist);
         e.storage().instance().set(&symbol_short!("LP"), &lp);
         e.storage().instance().set(&symbol_short!("H"), &h);
+        let older: Option<Map<Symbol, Option<Vec<PriceData>>>> =
+            e.storage().instance().get(&symbol_short!("OLD"));
+        if let Some(mut older) = older {
+            older.remove(sym);
+            e.storage().instance().set(&symbol_short!("OLD"), &older);
+        }
+    }
+
+    /// Replace the older records of a symbol until the next `set`. `None` means
+    /// that the feed has no history for it.
+    pub fn set_older(e: Env, sym: Symbol, records: Option<Vec<PriceData>>) {
+        let mut older: Map<Symbol, Option<Vec<PriceData>>> =
+            e.storage().instance().get(&symbol_short!("OLD")).unwrap_or(Map::new(&e));
+        older.set(sym, records);
+        e.storage().instance().set(&symbol_short!("OLD"), &older);
     }
 
     pub fn lastprice(e: Env, asset: Asset) -> Option<PriceData> {
@@ -48,20 +67,38 @@ impl MockReflector {
         lp.get(sym)
     }
 
-    pub fn prices(e: Env, asset: Asset, _records: u32) -> Option<Vec<PriceData>> {
+    pub fn prices(e: Env, asset: Asset, records: u32) -> Option<Vec<PriceData>> {
         let sym = match asset {
             Asset::Other(s) => s,
             _ => return None,
         };
+        if records == 0 {
+            return None;
+        }
         let lp: Map<Symbol, PriceData> = e.storage().instance().get(&symbol_short!("LP"))?;
-        let h: Map<Symbol, i128> = e.storage().instance().get(&symbol_short!("H"))?;
-        let ts = lp.get(sym.clone()).map(|p| p.timestamp).unwrap_or(0);
-        let mean = h.get(sym)?;
-        Some(vec![
-            &e,
-            PriceData { price: mean, timestamp: ts },
-            PriceData { price: mean, timestamp: ts },
-        ])
+        let last = lp.get(sym.clone())?;
+        let custom: Map<Symbol, Option<Vec<PriceData>>> =
+            e.storage().instance().get(&symbol_short!("OLD")).unwrap_or(Map::new(&e));
+        let older = match custom.get(sym.clone()) {
+            Some(replaced) => replaced?,
+            None => {
+                let h: Map<Symbol, i128> = e.storage().instance().get(&symbol_short!("H"))?;
+                let hist = h.get(sym)?;
+                let mut older = Vec::new(&e);
+                for i in 1..=records {
+                    older.push_back(PriceData {
+                        price: hist,
+                        timestamp: last.timestamp.saturating_sub(i as u64 * ROUND_SECS),
+                    });
+                }
+                older
+            }
+        };
+        let mut out = vec![&e, last];
+        for record in older.iter().take(records as usize) {
+            out.push_back(record);
+        }
+        Some(out)
     }
 }
 
@@ -1684,6 +1721,46 @@ fn test_oracle_price_unavailable() {
     point_vault_at_mock(&e, &vault_addr, &token_addr, &risky, &mock_addr);
 
     vault.safe_price(&risky);
+}
+
+#[test]
+fn test_oracle_mock_has_the_shape_of_the_real_feed() {
+    let e = Env::default();
+    let mock = MockReflectorClient::new(&e, &e.register(MockReflector, ()));
+    let rsk = Asset::Other(symbol_short!("RSK"));
+    mock.set(&symbol_short!("RSK"), &(11 * PRICE_SCALE / 10), &PRICE_SCALE, &100_000u64);
+
+    let records = mock.prices(&rsk, &6u32).unwrap();
+    assert_eq!(records.len(), 7);
+    assert_eq!(records.get_unchecked(0), mock.lastprice(&rsk).unwrap());
+    for i in 1..7u32 {
+        let record = records.get_unchecked(i);
+        assert_eq!(record.price, PRICE_SCALE);
+        assert_eq!(record.timestamp, 100_000 - i as u64 * 300);
+    }
+    assert_eq!(mock.prices(&rsk, &0u32), None);
+    assert_eq!(mock.prices(&Asset::Other(symbol_short!("NONE")), &6u32), None);
+}
+
+#[test]
+fn test_oracle_mock_can_replace_the_older_records() {
+    let e = Env::default();
+    let mock = MockReflectorClient::new(&e, &e.register(MockReflector, ()));
+    let rsk = Asset::Other(symbol_short!("RSK"));
+    mock.set(&symbol_short!("RSK"), &PRICE_SCALE, &PRICE_SCALE, &100_000u64);
+    let last = mock.lastprice(&rsk).unwrap();
+
+    let old = PriceData { price: 3 * PRICE_SCALE, timestamp: 90_000 };
+    mock.set_older(&symbol_short!("RSK"), &Some(vec![&e, old.clone()]));
+    assert_eq!(mock.prices(&rsk, &6u32).unwrap(), vec![&e, last.clone(), old]);
+
+    mock.set_older(&symbol_short!("RSK"), &None);
+    assert_eq!(mock.lastprice(&rsk).unwrap(), last);
+    assert_eq!(mock.prices(&rsk, &6u32), None);
+
+    // `set` brings the default records back.
+    mock.set(&symbol_short!("RSK"), &PRICE_SCALE, &PRICE_SCALE, &100_000u64);
+    assert_eq!(mock.prices(&rsk, &6u32).unwrap().len(), 7);
 }
 
 // ===========================================================================
