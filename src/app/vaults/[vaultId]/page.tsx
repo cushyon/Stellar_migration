@@ -3,6 +3,7 @@
 import { use, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import {
+  explorerTxUrl,
   getStellarVaultConfig,
   type StellarVaultConfig,
 } from "@/config/networkConfig";
@@ -17,20 +18,59 @@ import {
   useStrategyRuns,
   refreshVaultDataAfterTx,
 } from "@/hooks/useVaultData";
-import { formatAmount, formatQty } from "@/lib/format";
+import {
+  refreshVaultOnchainState,
+  useVaultOnchainState,
+  type VaultOnchainState,
+} from "@/hooks/useVaultOnchainState";
+import {
+  amountText,
+  contractErrorText,
+  readText,
+  submissionErrorText,
+  transferFormText,
+  txPreviewText,
+  txStatusText,
+  vaultStatText,
+} from "@/content/customerText";
+import { formatAmount, formatRatioPct, formatUnits, unitsToText } from "@/lib/format";
+import { ConfigErrorScreen } from "@/components/ConfigErrorScreen";
+import { VaultPositionPanel } from "@/components/VaultPositionPanel";
 import { StellarVaultChart } from "@/components/StellarVaultChart";
 import { UserPositionChart } from "@/components/UserPositionChart";
 import type { VaultStats, UserPosition, VaultRisk, StrategyRun } from "@/services/indexer";
 import { AllocationBar } from "@/components/AllocationBar";
 import { StrategyActivity } from "@/components/StrategyActivity";
 import { ReferralCard } from "@/components/ReferralCard";
+import { TxPreviewPanel, type TxProgress } from "@/components/TxPreviewPanel";
+import type { Transaction } from "@stellar/stellar-sdk";
+import { parseAmount, type AmountProblem } from "@/lib/amountParse";
 import {
-  invokeVault,
-  StaleQuoteError,
-  toBaseUnits,
-  fetchNativeBalance,
-  explorerTxUrl,
-} from "@/services/vaultTx";
+  baseAssetContractId,
+  type EpochRead,
+  type Read,
+  type VaultConfigRead,
+} from "@/services/vaultReads";
+import {
+  buildVaultCall,
+  VaultCallError,
+  vaultErrorText,
+  type PreparedVaultCall,
+  type VaultAction,
+  type VaultCallPreview,
+  type VaultCallRequest,
+} from "@/services/vaultTxBuild";
+import {
+  paidAmount,
+  returnedAmount,
+  sendVaultCall,
+  signVaultCall,
+  transactionHash,
+  type SendOutcome,
+  type SuccessfulTransaction,
+} from "@/services/vaultTxSend";
+
+const ZERO = BigInt(0);
 
 // The literal test keeps the faucet out of a mainnet bundle.
 const TestnetFaucetButton =
@@ -50,22 +90,68 @@ function StatCard({
   label,
   value,
   suffix,
+  note,
+  caption,
+  hover,
 }: {
   label: string;
   value: string;
   suffix?: string;
+  /** Shown in place of the value, for a value that is loading or that the app could not read. */
+  note?: string;
+  caption?: string;
+  hover?: string;
 }) {
   return (
-    <div className="flex flex-col flex-1 gap-1 sm:px-4 first:pl-0 last:pr-0 even:border-l even:pl-4 border-neutral-700">
+    <div
+      className="flex flex-col flex-1 gap-1 sm:px-4 first:pl-0 last:pr-0 even:border-l even:pl-4 border-neutral-700"
+      title={hover}
+    >
       <span className="text-sm text-gray-400">{label}</span>
-      <span className="text-2xl font-semibold">
-        {value}
-        {suffix && (
-          <span className="text-sm text-gray-500 ml-1">{suffix}</span>
-        )}
-      </span>
+      {note ? (
+        <span className="text-sm text-gray-400">{note}</span>
+      ) : (
+        <span className="text-2xl font-semibold">
+          {value}
+          {suffix && (
+            <span className="text-sm text-gray-500 ml-1">{suffix}</span>
+          )}
+        </span>
+      )}
+      {!note && caption && <span className="text-xs text-gray-500">{caption}</span>}
     </div>
   );
+}
+
+/** The text for a read with no value: loading before the first answer, not available after a failure. */
+function readNote(read: Read<unknown> | undefined): string | undefined {
+  if (!read) return readText.loading;
+  return read.ok ? undefined : readText.notAvailable;
+}
+
+/** The floor card from `get_epoch()`: the floor as a share of the start value, or "Not active". */
+function floorCard(
+  epoch: Read<EpochRead> | undefined,
+  vaultConfig: Read<VaultConfigRead> | undefined,
+  safeSymbol: string
+): { value: string; suffix?: string; note?: string; caption?: string; hover?: string } {
+  const hover = vaultConfig?.ok
+    ? vaultStatText.floorHover(
+        safeSymbol,
+        `${vaultConfig.value.floorBps / 100}`,
+        vaultConfig.value.lockinBps > 0 ? `${vaultConfig.value.lockinBps / 100}` : null
+      )
+    : undefined;
+  if (!epoch?.ok) return { value: "", note: readNote(epoch), hover };
+  const { active, floor, initial } = epoch.value;
+  if (!active) return { value: vaultStatText.floorNotActive, hover };
+  if (initial <= ZERO) return { value: "", note: readText.notAvailable, hover };
+  return {
+    value: formatRatioPct(floor, initial),
+    suffix: "%",
+    caption: vaultStatText.floorCaption,
+    hover,
+  };
 }
 
 /* ── Vault Performance panel ── */
@@ -74,15 +160,24 @@ function VaultPerformancePanel({
   stats,
   risk,
   runs,
+  onchain,
 }: {
   config: StellarVaultConfig;
   stats: VaultStats | null;
   risk: VaultRisk | null;
   runs: StrategyRun[];
+  onchain: VaultOnchainState;
 }) {
   const symbol = config.asset.symbol;
   const decimals = config.asset.decimals;
   const address = useStellarWalletStore((s) => s.address);
+  // The value of the vault and its floor come from the chain, not from the indexer.
+  const totalAssets = onchain.snapshot?.state.totalAssets;
+  const floor = floorCard(
+    onchain.snapshot?.state.epoch,
+    onchain.snapshot?.state.config,
+    config.safeSymbol
+  );
   const [pendingRef, setPendingRef] = usePendingReferral();
   // Prefer return-since-inception (defined from day one) over the trailing
   // windows, which are null until the vault is old enough.
@@ -105,10 +200,12 @@ function VaultPerformancePanel({
         />
         <StatCard
           label="TVL"
-          value={stats ? formatAmount(stats.tvl, decimals) : "-"}
+          value={totalAssets?.ok ? formatAmount(totalAssets.value, decimals) : ""}
           suffix={symbol}
+          note={readNote(totalAssets)}
+          hover={vaultStatText.tvlHover(config.safeSymbol)}
         />
-        <StatCard label="Protection floor" value={`${config.floorBps / 100}`} suffix="%" />
+        <StatCard label={vaultStatText.floorLabel} {...floor} />
         <StatCard label="Last rebalance" value={lastRebalance.value} suffix={lastRebalance.suffix} />
       </div>
 
@@ -191,66 +288,32 @@ function lastAcceptedTrade(runs: StrategyRun[]): { value: string; suffix?: strin
 /* ── User Performance panel ── */
 function UserPerformancePanel({
   config,
-  stats,
   position,
+  onchain,
 }: {
   config: StellarVaultConfig;
-  stats: VaultStats | null;
   position: UserPosition | null;
+  onchain: VaultOnchainState;
 }) {
   const symbol = config.asset.symbol;
   const decimals = config.asset.decimals;
-
-  // Current value = shares × share price; cost basis = net contributed
-  // (deposits - withdrawals), both from the indexer.
-  const shares = position ? BigInt(position.shares) : BigInt(0);
-  const currentValue =
-    stats && position ? (Number(shares) * stats.sharePrice) / 10 ** decimals : 0;
-  // deposited missing from the API response = unknown cost basis (stale
-  // indexer) - show "-" rather than a fabricated 0 (which fakes a +100% P&L).
-  const hasCostBasis = position != null && position.deposited != null;
-  const deposited = hasCostBasis
-    ? Number(BigInt(position.deposited)) / 10 ** decimals
-    : null;
-  const pnl = deposited != null ? currentValue - deposited : null;
-  const pnlPct = pnl != null && deposited! > 0 ? (pnl / deposited!) * 100 : null;
-  const pnlColor = (pnl ?? 0) >= 0 ? "text-green-400" : "text-red-400";
+  const connected = useStellarWalletStore((s) => s.connected);
+  // The cost basis is history: net amount contributed, from the indexer.
+  // No value from the indexer shows "-", not a 0 that would give a false P&L.
+  const deposited = position?.deposited != null ? BigInt(position.deposited) : null;
 
   return (
     <div className="flex flex-col w-full gap-6">
-      <div className="rounded border border-neutral-800 bg-neutral-900 p-4">
-        <h3 className="text-lg font-semibold mb-3">Your Position</h3>
-        <div className="grid grid-cols-2 gap-4 text-sm">
-          <div className="flex flex-col gap-1">
-            <span className="text-gray-400">Deposited</span>
-            <span>
-              {deposited != null ? `${formatQty(deposited)} ${symbol}` : "-"}
-            </span>
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-gray-400">Current Value</span>
-            <span>
-              {formatQty(currentValue)} {symbol}
-            </span>
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-gray-400">P&L</span>
-            <span className={pnlColor}>
-              {pnl != null ? `${formatQty(pnl)} ${symbol}` : "-"}
-            </span>
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-gray-400">Shares</span>
-            <span>{formatQty(Number(shares) / 10 ** config.shareDecimals)}</span>
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className="text-gray-400">P&L %</span>
-            <span className={pnlColor}>
-              {pnlPct != null ? `${pnlPct.toFixed(2)}%` : "-"}
-            </span>
-          </div>
-        </div>
-      </div>
+      <VaultPositionPanel
+        contractId={config.contractId}
+        symbol={symbol}
+        safeSymbol={config.safeSymbol}
+        decimals={decimals}
+        shareDecimals={config.shareDecimals}
+        connected={connected}
+        position={onchain.snapshot?.position ?? null}
+        deposited={deposited}
+      />
 
       {/* Position value history (parity with the product's depositor graph) */}
       <UserPositionChart
@@ -263,67 +326,93 @@ function UserPerformancePanel({
 }
 
 /* ── Deposit / Withdraw form ── */
+type TxFlow =
+  | { step: "idle" }
+  | { step: "building" }
+  | { step: "preview"; call: PreparedVaultCall; note: string | null }
+  | { step: "running"; call: PreparedVaultCall; progress: TxProgress };
+
+type TxResult = { tone: "success" | "error" | "info"; message: string; hash: string | null };
+
+// A preview with less validity left than this is built again before the wallet opens.
+const MIN_SECONDS_TO_SIGN = 45;
+
+function messageOf(error: unknown): string {
+  return error instanceof Error && error.message
+    ? error.message
+    : contractErrorText.unknownBeforeSigning(null);
+}
+
+function amountProblemText(problem: AmountProblem, symbol: string, decimals: number): string {
+  if (problem === "notNumber") return amountText.notNumber;
+  if (problem === "tooManyDecimals") return amountText.tooManyDecimals(symbol, decimals);
+  return amountText.zero;
+}
+
 function DepositWithdrawForm({
   config,
-  stats,
-  position,
+  onchain,
 }: {
   config: StellarVaultConfig;
-  stats: VaultStats | null;
-  position: UserPosition | null;
+  onchain: VaultOnchainState;
 }) {
   const symbol = config.asset.symbol;
   const decimals = config.asset.decimals;
   const connected = useStellarWalletStore((s) => s.connected);
   const address = useStellarWalletStore((s) => s.address);
-  const [formType, setFormType] = useState<"deposit" | "withdraw">("deposit");
+  const [formType, setFormType] = useState<VaultAction>("deposit");
   const [inputAmount, setInputAmount] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [txStatus, setTxStatus] = useState<
-    | { kind: "success"; hash: string }
-    | { kind: "error"; message: string }
-    | { kind: "info"; message: string }
-    | null
-  >(null);
+  const [flow, setFlow] = useState<TxFlow>({ step: "idle" });
+  const [result, setResult] = useState<TxResult | null>(null);
   const isDeposit = formType === "deposit";
-
-  // wallet XLM balance (deposit max); position value (withdraw max)
-  const [walletBalance, setWalletBalance] = useState(0);
-  // False when the wallet has never received XLM on this network.
-  const [walletFunded, setWalletFunded] = useState(true);
+  const busy = flow.step !== "idle";
   const [funding, setFunding] = useState(false);
+  const onFundingChange = (busy: boolean) => {
+    setFunding(busy);
+    if (!busy) refreshVaultOnchainState();
+  };
+
+  // A preview belongs to one wallet.
   useEffect(() => {
-    if (!address) return;
-    let active = true;
-    const load = async () => {
-      const b = await fetchNativeBalance(address);
-      if (active) {
-        setWalletBalance(b.balance);
-        setWalletFunded(b.funded);
-      }
-    };
-    load();
-    const t = setInterval(load, 15_000);
-    return () => {
-      active = false;
-      clearInterval(t);
-    };
-  }, [address, txStatus, funding]);
+    setFlow((current) => (current.step === "preview" ? { step: "idle" } : current));
+  }, [address]);
 
-  const positionValue =
-    stats && position
-      ? (Number(BigInt(position.shares)) * stats.sharePrice) / 10 ** decimals
-      : 0;
-  // keep ~2 XLM in the wallet for reserves + fees
-  const maxAmount = isDeposit ? Math.max(walletBalance - 2, 0) : positionValue;
+  // Wallet balance, position and limits come from the chain. A read with no answer gives null.
+  const account = onchain.account?.ok ? onchain.account.value : null;
+  const accountFailed = onchain.account != null && !onchain.account.ok;
+  // False when the wallet has no account on this network.
+  const walletFunded = account ? account.exists : true;
+  const position = onchain.snapshot?.position ?? null;
+  const vaultState = onchain.snapshot?.state ?? null;
+  const feeAllowance = BigInt(config.feeAllowanceStroops);
+  const spendable = !account
+    ? null
+    : account.exists && account.spendable > feeAllowance
+      ? account.spendable - feeAllowance
+      : ZERO;
+  const roomLeft = position?.maxDeposit.ok ? position.maxDeposit.value : null;
+  const maxDeposit =
+    spendable != null && roomLeft != null ? (spendable < roomLeft ? spendable : roomLeft) : spendable;
+  // The vault pays a withdrawal from the XLM that it holds.
+  const available =
+    position?.maxWithdraw.ok && vaultState?.assetHeld.ok
+      ? position.maxWithdraw.value < vaultState.assetHeld.value
+        ? position.maxWithdraw.value
+        : vaultState.assetHeld.value
+      : null;
+  const withdrawLimitFailed =
+    position != null && vaultState != null && (!position.maxWithdraw.ok || !vaultState.assetHeld.ok);
 
-  const amount = Number(inputAmount);
-  const canSubmit =
-    connected &&
-    !submitting &&
-    Number.isFinite(amount) &&
-    amount > 0 &&
-    amount <= maxAmount + 1e-9;
+  const parsed = parseAmount(inputAmount, decimals);
+  const amountBase = parsed.ok ? parsed.value : null;
+  const amountProblem = parsed.ok ? null : parsed.problem;
+  const overSpendable = isDeposit && amountBase != null && spendable != null && amountBase > spendable;
+  const overRoom =
+    isDeposit && !overSpendable && amountBase != null && roomLeft != null && amountBase > roomLeft;
+  const overAvailable = !isDeposit && amountBase != null && available != null && amountBase > available;
+  // With no limit from the chain, the simulation of the transaction decides.
+  const canReview =
+    connected && !busy && amountBase != null && !overSpendable && !overRoom && !overAvailable;
 
   const handleConnect = async () => {
     const { StellarWalletsKit } = await import(
@@ -332,40 +421,114 @@ function DepositWithdrawForm({
     await StellarWalletsKit.authModal();
   };
 
-  const handleSubmit = async () => {
-    if (!address || !canSubmit) return;
-    setSubmitting(true);
-    setTxStatus(null);
-    const call = () =>
-      invokeVault(isDeposit ? "deposit" : "withdraw", {
-        contractId: config.contractId,
-        caller: address,
-        amountBase: toBaseUnits(inputAmount, decimals),
-      });
+  const callRequest = (caller: string, amount: bigint): VaultCallRequest => ({
+    contractId: config.contractId,
+    caller,
+    amount,
+    errorContext: {
+      symbol,
+      available: available != null ? formatUnits(available, decimals) : null,
+      roomLeft: roomLeft != null ? formatUnits(roomLeft, decimals) : null,
+    },
+  });
+
+  const finish = (next: TxResult) => {
+    setFlow({ step: "idle" });
+    setResult(next);
+    // One new batch of reads after each transaction, also after a failed one.
+    refreshVaultOnchainState();
+  };
+
+  // Build and simulate. The wallet does not open here.
+  const review = async (action: VaultAction, request: VaultCallRequest, note: string | null) => {
+    setFlow({ step: "building" });
     try {
-      let result: { hash: string };
-      try {
-        result = await call();
-      } catch (e) {
-        // A signed transaction refused by the network changed nothing. Ask for
-        // one more signature on a fresh simulation before giving up.
-        if (!(e instanceof StaleQuoteError)) throw e;
-        setTxStatus({ kind: "info", message: e.message });
-        result = await call();
-      }
-      const { hash } = result;
-      setTxStatus({ kind: "success", hash });
+      const call = await buildVaultCall(action, request);
+      setFlow({ step: "preview", call, note });
+    } catch (e) {
+      setFlow({ step: "idle" });
+      setResult({ tone: "error", message: messageOf(e), hash: null });
+    }
+  };
+
+  const handleReview = () => {
+    if (!address || !canReview || amountBase == null) return;
+    setResult(null);
+    void review(formType, callRequest(address, amountBase), null);
+  };
+
+  const confirmedText = (preview: VaultCallPreview, caller: string, found: SuccessfulTransaction) => {
+    if (preview.action === "deposit") {
+      const shares = returnedAmount(found);
+      return shares != null
+        ? txStatusText.depositConfirmed(formatUnits(shares, config.shareDecimals))
+        : txStatusText.confirmed;
+    }
+    const paid = paidAmount(found, baseAssetContractId(), preview.contractId, caller);
+    return paid != null
+      ? txStatusText.withdrawConfirmed(formatUnits(paid, decimals), symbol)
+      : txStatusText.confirmed;
+  };
+
+  const handleContinue = async () => {
+    if (flow.step !== "preview" || !address) return;
+    const { call } = flow;
+    const { action } = call.preview;
+    const request = callRequest(address, call.preview.amount);
+    if (Date.now() / 1000 > call.preview.validUntil - MIN_SECONDS_TO_SIGN) {
+      await review(action, request, txPreviewText.refreshed);
+      return;
+    }
+
+    setFlow({ step: "running", call, progress: { phase: "signing", hash: null } });
+    let signed: Transaction;
+    try {
+      signed = await signVaultCall(call.transaction, address);
+    } catch (e) {
+      setFlow({ step: "idle" });
+      setResult({ tone: "error", message: messageOf(e), hash: null });
+      return;
+    }
+
+    const hash = transactionHash(signed);
+    let outcome: SendOutcome;
+    try {
+      outcome = await sendVaultCall(signed, address, {
+        onPhase: (phase) => setFlow({ step: "running", call, progress: { phase, hash } }),
+      });
+    } catch (e) {
+      finish({ tone: "error", message: messageOf(e), hash: null });
+      return;
+    }
+
+    if (outcome.kind === "success") {
       setInputAmount("");
       // tx -> indexer cron -> API poll takes up to ~45s; burst-refresh so the
       // dashboard picks the new snapshot up as soon as the indexer writes it.
       refreshVaultDataAfterTx();
-    } catch (e) {
-      setTxStatus({
-        kind: "error",
-        message: e instanceof Error ? e.message : "Transaction failed.",
-      });
-    } finally {
-      setSubmitting(false);
+      finish({ tone: "success", message: confirmedText(call.preview, address, outcome.found), hash });
+    } else if (outcome.kind === "expired") {
+      finish({ tone: "error", message: submissionErrorText.expired, hash: null });
+    } else if (outcome.kind === "unknown") {
+      finish({ tone: "info", message: txStatusText.resultUnknown, hash });
+    } else if (outcome.error?.kind === "contract") {
+      finish({ tone: "error", message: vaultErrorText(outcome.error, "ledger", action, request), hash });
+    } else {
+      // No contract error in the result: a new simulation tells a changed state from a refusal.
+      try {
+        const fresh = await buildVaultCall(action, request);
+        setFlow({ step: "preview", call: fresh, note: txStatusText.staleState });
+        refreshVaultOnchainState();
+      } catch (e) {
+        const refused = e instanceof VaultCallError && e.kind === "refused";
+        finish({
+          tone: "error",
+          message: refused
+            ? `${messageOf(e)} ${contractErrorText.feeCharged}`
+            : contractErrorText.unknownInLedger(null),
+          hash,
+        });
+      }
     }
   };
 
@@ -375,6 +538,7 @@ function DepositWithdrawForm({
       <div className="flex items-center gap-2 p-1 mb-2 bg-[#2a3142] rounded-full">
         <Button
           onClick={() => setFormType("deposit")}
+          disabled={busy}
           className={`flex-1 py-3 px-4 rounded-full text-lg font-medium transition-colors ${
             formType === "deposit"
               ? "!bg-[#475569] !text-gray-200"
@@ -385,6 +549,7 @@ function DepositWithdrawForm({
         </Button>
         <Button
           onClick={() => setFormType("withdraw")}
+          disabled={busy}
           className={`flex-1 py-3 px-4 rounded-full text-lg font-medium transition-colors ${
             formType === "withdraw"
               ? "!bg-[#475569] !text-gray-200"
@@ -398,20 +563,25 @@ function DepositWithdrawForm({
       <div className="flex flex-col gap-4 mt-4">
         <p className="text-sm text-gray-400">
           {isDeposit
-            ? "Deposit XLM to receive vault shares. Withdrawals are instant and permissionless - your funds are never locked."
-            : "Withdrawals are instant and permissionless - your funds are sent straight to your wallet, even if the strategy backend is offline."}
+            ? roomLeft === ZERO
+              ? transferFormText.depositsClosed
+              : transferFormText.depositIntro
+            : available != null
+              ? `${transferFormText.withdrawIntro} ${transferFormText.withdrawIntroLimit}`
+              : transferFormText.withdrawIntro}
         </p>
 
         {/* Input */}
         <div className="flex flex-col gap-2">
-          {connected && (
+          {connected && isDeposit && maxDeposit != null && (
             <div className="flex items-center justify-between">
               <button
-                onClick={() => setInputAmount(maxAmount.toFixed(2))}
+                onClick={() => setInputAmount(unitsToText(maxDeposit, decimals))}
+                disabled={busy}
                 className="flex items-center gap-1 bg-[#2a3142] rounded-sm px-2 py-0.5"
               >
                 <span className="text-xs text-gray-400">
-                  Max: {formatQty(maxAmount)} {symbol}
+                  {transferFormText.maxDeposit(formatUnits(maxDeposit, decimals), symbol)}
                 </span>
               </button>
             </div>
@@ -422,36 +592,72 @@ function DepositWithdrawForm({
               <span className="text-sm font-medium">{symbol}</span>
             </div>
             <Input
-              type="number"
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
               className="w-full text-right bg-transparent text-neutral-300 font-semibold text-2xl placeholder:text-neutral-500"
               placeholder="0.0"
               value={inputAmount}
+              disabled={busy}
               onChange={(e) => setInputAmount(e.target.value)}
             />
           </div>
+
+          {connected && amountProblem && (
+            <p className="text-xs text-red-400">{amountProblemText(amountProblem, symbol, decimals)}</p>
+          )}
+
+          {/* The amount that the vault can pay now. A click puts it in the field. */}
+          {connected && !isDeposit && available != null && (
+            <button
+              onClick={() => setInputAmount(unitsToText(available, decimals))}
+              disabled={busy}
+              className={`self-start text-left text-xs ${overAvailable ? "text-red-400" : "text-gray-400"}`}
+            >
+              {transferFormText.withdrawLimit(formatUnits(available, decimals), symbol)}
+            </button>
+          )}
+          {connected && !isDeposit && withdrawLimitFailed && (
+            <p className="text-xs text-gray-400">{transferFormText.withdrawLimitNotAvailable}</p>
+          )}
         </div>
 
-        {/* Balance row: wallet balance before -> after the pending amount */}
-        <div className="flex items-center justify-between text-sm">
-          <span className="text-gray-400">Balance</span>
-          <span>
-            {formatQty(walletBalance)} {" -> "}
-            <span className={isDeposit && amount > maxAmount ? "text-red-400" : ""}>
-              {formatQty(
-                walletBalance + (Number(inputAmount) || 0) * (isDeposit ? -1 : 1)
-              )}
-            </span>{" "}
-            {symbol}
-          </span>
-        </div>
+        {/* Wallet balance, from the account entry of the RPC */}
+        {connected && account && (
+          <p className="text-sm text-gray-400">
+            {transferFormText.walletBalance(
+              formatUnits(account.exists ? account.balance : ZERO, decimals),
+              symbol
+            )}
+          </p>
+        )}
+        {connected && accountFailed && (
+          <p className="text-sm text-gray-400">{transferFormText.walletBalanceNotAvailable}</p>
+        )}
 
         {/* A wallet with no testnet XLM cannot deposit: offer the faucet. */}
         {TestnetFaucetButton && connected && address && isDeposit && !walletFunded && (
-          <TestnetFaucetButton address={address} funding={funding} onFundingChange={setFunding} />
+          <TestnetFaucetButton address={address} funding={funding} onFundingChange={onFundingChange} />
         )}
-        {connected && isDeposit && walletFunded && amount > maxAmount && amount > 0 && (
+        {!TestnetFaucetButton && connected && isDeposit && !walletFunded && (
+          <p className="rounded border border-neutral-700 bg-neutral-900 p-3 text-xs text-gray-300">
+            {transferFormText.noAccountMainnet}
+          </p>
+        )}
+        {connected && walletFunded && overSpendable && account?.exists && maxDeposit != null && (
           <p className="text-xs text-red-400">
-            Not enough XLM: the wallet keeps 2 XLM for reserves and fees.
+            {transferFormText.notEnoughXlm(
+              formatUnits(account.locked, decimals),
+              formatUnits(feeAllowance, decimals),
+              formatUnits(maxDeposit, decimals)
+            )}
+          </p>
+        )}
+        {connected && overRoom && roomLeft != null && (
+          <p className="text-xs text-red-400">
+            {roomLeft > ZERO
+              ? transferFormText.depositLimit(formatUnits(roomLeft, decimals), symbol)
+              : transferFormText.depositsClosed}
           </p>
         )}
       </div>
@@ -459,55 +665,66 @@ function DepositWithdrawForm({
       {/* Spacer */}
       <div className="grow h-[60px]" />
 
-      {/* tx feedback */}
-      {txStatus && (
-        <p
-          className={`mb-2 text-xs break-all ${
-            txStatus.kind === "success"
+      {(flow.step === "preview" || flow.step === "running") && (
+        <TxPreviewPanel
+          preview={flow.call.preview}
+          symbol={symbol}
+          decimals={decimals}
+          shareDecimals={config.shareDecimals}
+          note={flow.step === "preview" ? flow.note : null}
+          progress={flow.step === "running" ? flow.progress : null}
+          onContinue={handleContinue}
+          onBack={() => setFlow({ step: "idle" })}
+        />
+      )}
+
+      {/* The result of the last transaction. The link shows under the text. */}
+      {result && (
+        <div
+          className={`mb-2 text-xs break-words ${
+            result.tone === "success"
               ? "text-green-400"
-              : txStatus.kind === "info"
+              : result.tone === "info"
                 ? "text-gray-300"
                 : "text-red-400"
           }`}
         >
-          {txStatus.kind === "success" ? (
-            <>
-              Confirmed onchain.{" "}
-              <a
-                href={explorerTxUrl(txStatus.hash)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline"
-              >
-                View transaction
-              </a>
-            </>
-          ) : (
-            txStatus.message
+          <p>{result.message}</p>
+          {result.hash && (
+            <a
+              href={explorerTxUrl(result.hash)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline"
+            >
+              {txStatusText.viewTransaction}
+            </a>
           )}
-        </p>
+        </div>
       )}
 
       {/* CTA */}
-      {connected ? (
-        <Button
-          onClick={handleSubmit}
-          className="w-full rounded-full text-white bg-[linear-gradient(90deg,#091BCD_0%,#123FFC_35%,#0B3FE8_64%,#4571F4_100%)] disabled:opacity-50"
-          disabled={!canSubmit}
-        >
-          {submitting
-            ? "Confirm in wallet…"
-            : isDeposit
-              ? "Confirm Deposit"
-              : "Confirm Withdrawal"}
-        </Button>
-      ) : (
+      {!connected ? (
         <Button
           onClick={handleConnect}
           className="w-full rounded-full text-white bg-[linear-gradient(90deg,#091BCD_0%,#123FFC_35%,#0B3FE8_64%,#4571F4_100%)]"
         >
           Connect Wallet
         </Button>
+      ) : (
+        (flow.step === "idle" || flow.step === "building") && (
+          <Button
+            onClick={handleReview}
+            className="w-full rounded-full text-white bg-[linear-gradient(90deg,#091BCD_0%,#123FFC_35%,#0B3FE8_64%,#4571F4_100%)] disabled:opacity-50"
+            disabled={!canReview}
+          >
+            {flow.step === "building"
+              ? readText.loading
+              : isDeposit
+                ? transferFormText.reviewDeposit
+                : transferFormText.reviewWithdraw}
+          </Button>
+        )
       )}
     </div>
   );
@@ -529,6 +746,9 @@ export default function StellarVaultPage(props: {
   // one "hold" row per cycle.
   const runs = useStrategyRuns(vaultConfig?.contractId ?? "", 20, true);
 
+  // Position, limits and vault state come from the chain. The indexer serves history.
+  const onchain = useVaultOnchainState(vaultConfig, address);
+
   const [activeTab, setActiveTab] = useState<ContentTab>("VaultPerformance");
 
   if (!vaultConfig) {
@@ -540,6 +760,10 @@ export default function StellarVaultPage(props: {
         </p>
       </div>
     );
+  }
+
+  if (onchain.identityProblem) {
+    return <ConfigErrorScreen problems={[onchain.identityProblem]} />;
   }
 
   return (
@@ -565,22 +789,20 @@ export default function StellarVaultPage(props: {
       {/* Content + Form */}
       <div className="flex flex-col md:flex-row w-full gap-6 mt-4">
         {activeTab === "VaultPerformance" && (
-          <VaultPerformancePanel config={vaultConfig} stats={stats} risk={risk} runs={runs} />
-        )}
-        {activeTab === "UserPerformance" && (
-          <UserPerformancePanel
+          <VaultPerformancePanel
             config={vaultConfig}
             stats={stats}
-            position={position}
+            risk={risk}
+            runs={runs}
+            onchain={onchain}
           />
+        )}
+        {activeTab === "UserPerformance" && (
+          <UserPerformancePanel config={vaultConfig} position={position} onchain={onchain} />
         )}
 
         <div className="w-full md:max-w-[400px]">
-          <DepositWithdrawForm
-            config={vaultConfig}
-            stats={stats}
-            position={position}
-          />
+          <DepositWithdrawForm config={vaultConfig} onchain={onchain} />
         </div>
       </div>
     </div>

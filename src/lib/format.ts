@@ -32,3 +32,29 @@ export function shortAddress(address: string): string {
   if (address.length <= 10) return address;
   return `${address.slice(0, 4)}...${address.slice(-4)}`;
 }
+
+/** Exact decimal text of a base-unit amount, e.g. (12345000n, 7) -> "1.2345". No rounding. */
+export function unitsToText(value: bigint, decimals: number): string {
+  const negative = value < BigInt(0);
+  const digits = (negative ? -value : value).toString().padStart(decimals + 1, "0");
+  const whole = digits.slice(0, digits.length - decimals);
+  const fraction = decimals > 0 ? digits.slice(-decimals).replace(/0+$/, "") : "";
+  return `${negative ? "-" : ""}${whole}${fraction ? `.${fraction}` : ""}`;
+}
+
+/** `part` as a percentage of `whole`, rounded to one decimal, e.g. "60" or "60.5". */
+export function formatRatioPct(part: bigint, whole: bigint): string {
+  const halfTenths = (part * BigInt(2000)) / whole;
+  const tenths = (halfTenths + (halfTenths < BigInt(0) ? BigInt(-1) : BigInt(1))) / BigInt(2);
+  return unitsToText(tenths, 1);
+}
+
+/** The same amount for display, e.g. "1,234.50": thousands separators, at least `minDp` decimals, no rounding. */
+export function formatUnits(value: bigint, decimals: number, minDp = 2): string {
+  const text = unitsToText(value, decimals);
+  const negative = text.startsWith("-");
+  const [whole, fraction = ""] = (negative ? text.slice(1) : text).split(".");
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const padded = fraction.padEnd(minDp, "0");
+  return `${negative ? "-" : ""}${grouped}${padded ? `.${padded}` : ""}`;
+}

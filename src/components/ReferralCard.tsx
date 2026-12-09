@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { getNetworkConfig } from "@/config/networkConfig";
 import { formatQty } from "@/lib/format";
-import { explorerTxUrl } from "@/services/vaultTx";
+import { explorerTxUrl } from "@/config/networkConfig";
 import { assertWalletNetwork } from "@/services/walletSigning";
 import {
   fetchReferralCode,

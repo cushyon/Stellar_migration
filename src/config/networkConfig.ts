@@ -29,6 +29,8 @@ export type StellarVaultConfig = {
   safeSymbol: string;
   /** Icon of the safe leg. */
   safeIcon: string;
+  /** XLM, in stroops, that the Max of a deposit leaves in the wallet for the network fee. */
+  feeAllowanceStroops: number;
 };
 
 type NetworkEntry = {
@@ -67,6 +69,9 @@ export const NETWORK_ENTRIES: Record<StellarNetwork, NetworkEntry> = {
           icon: "/icons/xlm.svg",
         },
         shareDecimals: 10,
+        // PARAM: fee allowance, set per deployment. The highest network fee seen
+        // for a deposit on this vault is 0.58 XLM (2026-12-09).
+        feeAllowanceStroops: 10_000_000,
       },
     ],
   },
@@ -122,6 +127,11 @@ export function getNetworkConfig(): NetworkConfig {
     throw new Error(`Network configuration problems:\n${networkConfigProblems.join("\n")}`);
   }
   return loaded.config;
+}
+
+/** The explorer page of a transaction, on the network of the build. */
+export function explorerTxUrl(hash: string): string {
+  return `${getNetworkConfig().explorerTxUrl}/${hash}`;
 }
 
 export function getStellarVaultConfig(vaultId: string): StellarVaultConfig | undefined {

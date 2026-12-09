@@ -1,8 +1,10 @@
 "use client";
 
 import type { StrategyRun, VaultRisk } from "@/services/indexer";
+import { keeperRunText } from "@/content/customerText";
+import { keeperRunResult } from "@/lib/contractErrorTable";
 import { formatAmount } from "@/lib/format";
-import { explorerTxUrl } from "@/services/vaultTx";
+import { explorerTxUrl } from "@/config/networkConfig";
 
 function actionLabel(action: StrategyRun["action"], symbol: string, safeSymbol: string): string {
   if (action === "buy_risky") return `Buy ${symbol} with ${safeSymbol}`;
@@ -15,32 +17,6 @@ const STATUS_STYLE: Record<StrategyRun["status"], string> = {
   rejected: "text-red-400",
   unknown: "text-yellow-400",
   skipped: "text-gray-500",
-};
-
-const STATUS_LABEL: Record<StrategyRun["status"], string> = {
-  submitted: "executed onchain",
-  rejected: "refused by the vault",
-  unknown: "sent, not confirmed",
-  skipped: "no trade",
-};
-
-// Why the vault refused a trade, in the words of its own rules.
-const REFUSAL_REASON: Record<number, string> = {
-  20: "caller is not the operator",
-  21: "asset not on the allowlist",
-  22: "trade above the size cap",
-  23: "too soon after the last trade",
-  24: "output under the operator floor",
-  26: "wrong nonce",
-  27: "deadline passed",
-  28: "would break the protection floor",
-  44: "the strategy has stopped at the floor",
-  45: "no epoch started",
-  29: "venue not on the allowlist",
-  40: "price feed too old",
-  41: "price feed disagrees with itself",
-  43: "output under the oracle price",
-  1000: "vault is paused",
 };
 
 function timeAgo(iso: string): string {
@@ -136,9 +112,7 @@ export function StrategyActivity({
                       : "-"}
                   </td>
                   <td className={`py-2 ${STATUS_STYLE[run.status] ?? "text-gray-400"}`}>
-                    {STATUS_LABEL[run.status] ?? run.status}
-                    {run.errorCode != null &&
-                      `: ${REFUSAL_REASON[run.errorCode] ?? `error ${run.errorCode}`}`}
+                    {keeperRunResult(run.status, run.errorCode)}
                     {run.txHash && (
                       <>
                         {" "}
@@ -148,7 +122,7 @@ export function StrategyActivity({
                           rel="noopener noreferrer"
                           className="underline"
                         >
-                          view
+                          {keeperRunText.viewTransaction}
                         </a>
                       </>
                     )}
