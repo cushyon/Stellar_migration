@@ -4,7 +4,7 @@ import { use, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
-import { Gauge, ShieldAlert } from "lucide-react";
+import { Gauge } from "lucide-react";
 import {
   explorerTxUrl,
   getNetworkConfig,
@@ -30,7 +30,6 @@ import {
 } from "@/hooks/useVaultOnchainState";
 import {
   amountText,
-  auditText,
   contractErrorText,
   depositLimitText,
   exitInKindText,
@@ -1056,30 +1055,22 @@ function DepositWithdrawForm({
   );
 }
 
-/** The audit notice, and the deposit limit when the vault reports one (v4). */
-function VaultNotices({ config, onchain }: { config: StellarVaultConfig; onchain: VaultOnchainState }) {
+/** The deposit limit, when the vault reports one (v4). */
+function DepositLimitNotice({ config, onchain }: { config: StellarVaultConfig; onchain: VaultOnchainState }) {
   const symbol = config.asset.symbol;
   const decimals = config.asset.decimals;
   const cap = onchain.snapshot?.state.depositCap;
   const room = onchain.snapshot?.position?.maxDeposit;
   const limit = cap?.ok && cap.value > ZERO ? cap.value : null;
-  const roomLeft = limit != null && room?.ok && room.value > ZERO ? room.value : null;
-  if (config.auditStatus !== "not-audited" && limit == null) return null;
+  if (limit == null) return null;
+  const roomLeft = room?.ok && room.value > ZERO ? room.value : null;
   const chip = "inline-flex items-center gap-1.5 rounded-full bg-neutral-900 px-3 py-1.5";
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-gray-300">
-      {config.auditStatus === "not-audited" && (
-        <span className={chip}>
-          <ShieldAlert size={14} className="text-amber-300" aria-hidden />
-          {auditText.short}
-        </span>
-      )}
-      {limit != null && (
-        <span className={chip}>
-          <Gauge size={14} className="text-[#7CBBFF]" aria-hidden />
-          {depositLimitText.cap(formatUnits(limit, decimals), symbol)}
-        </span>
-      )}
+      <span className={chip}>
+        <Gauge size={14} className="text-[#7CBBFF]" aria-hidden />
+        {depositLimitText.cap(formatUnits(limit, decimals), symbol)}
+      </span>
       {roomLeft != null && (
         <span className={chip}>{depositLimitText.room(formatUnits(roomLeft, decimals), symbol)}</span>
       )}
@@ -1141,7 +1132,7 @@ export default function StellarVaultPage(props: {
     <div>
       <h1 className="text-2xl font-bold">{vaultConfig.name}</h1>
       <p className="mt-1 max-w-3xl text-gray-400">{vaultConfig.description}</p>
-      <VaultNotices config={vaultConfig} onchain={onchain} />
+      <DepositLimitNotice config={vaultConfig} onchain={onchain} />
 
       {/* Tabs */}
       <div className="flex mt-4">

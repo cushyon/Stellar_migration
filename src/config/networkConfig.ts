@@ -20,8 +20,6 @@ export type StellarVaultConfig = {
   /** Onchain Soroban contract id - what the indexer API is keyed on. */
   contractId: string;
   description: string;
-  /** The team states it: the app cannot read an audit onchain. */
-  auditStatus: "not-audited";
   asset: StellarAssetConfig;
   /** Decimals of the share token (`decimals()` of the vault): asset decimals + `decimals_offset`. */
   shareDecimals: number;
@@ -60,7 +58,6 @@ export const NETWORK_ENTRIES: Record<StellarNetwork, NetworkEntry> = {
         // Testnet deployment with the STRIDE fixes (2026-11-24): XLM base and risky
         // leg, Soroswap testnet USDC as the safe leg, Reflector oracle, Soroswap adapter.
         contractId: "CAT5JPUQQAM6QBAHVTJX642S5UN3DFS5BGF3INQCNIU4OBEW4Y33FRTP",
-        auditStatus: "not-audited",
         safeSymbol: "USDC",
         safeIcon: "/icons/usdc.svg",
         asset: {

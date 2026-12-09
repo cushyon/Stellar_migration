@@ -47,11 +47,6 @@ export const vaultText = {
   },
 };
 
-export const auditText = {
-  // Shows under the vault name.
-  short: "No independent audit yet",
-};
-
 export const depositLimitText = {
   cap: (cap: string, symbol: string) => `Launch phase limit: ${cap} ${symbol} in the vault`,
   room: (roomLeft: string, symbol: string) => `Room for ${roomLeft} ${symbol} more`,
