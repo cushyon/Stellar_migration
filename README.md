@@ -1,130 +1,367 @@
 # CushionStellar
 
-Capital-protected strategy vaults on Stellar. This repo contains:
+Strategy vaults with a value floor on Stellar. This repo contains:
 
-- A **Next.js frontend** - vault dashboard, wallet connection, deposit/withdraw UI
-- A **Soroban smart contract** - SEP-41 token + SEP-56 vault with on-chain strategy safety checks
-- An **indexer** - Fastify API and poller that turns onchain events into vault metrics
-- A **strategy engine** - Python service that computes the capital-protected allocation, with its backtest
-- **Safeguard checks** - scripts that verify the onchain guardrails against a deployed vault
+- A **Next.js frontend** - vault page, wallet connection, deposit and withdraw
+- **Soroban smart contracts** - the vault (a SEP-41 share token with a vault interface based on SEP-56 and onchain trade checks) and two DEX adapters
+- An **indexer** - Fastify API and poller that turns onchain events into vault metrics, with the keeper that sends the trades
+- A **strategy engine** - Python service that computes the target allocation, with its backtest
+- **Safeguard checks** - scripts that check the onchain safeguards against a deployed vault
+
+**Security status.** The contracts have had no independent security audit yet. The vault has a deposit cap. The admin can replace the code of the vault until it calls `lock_code` (see [Upgrade and code lock](#upgrade-and-code-lock)).
 
 ## Architecture overview
 
-The frontend connects to Stellar wallets and displays vault state. The smart contract lives on Soroban and handles all deposit/withdraw/strategy logic on-chain.
+A user deposits the base asset and receives shares. In the deployments of this repo, the vault holds XLM (the base asset) and USDC (the safe asset). Each deployment sets its tokens. A keeper moves value between the two with `execute_strategy`, through an allowlisted DEX adapter. The vault does not trust the keeper: it checks each trade onchain, with prices from the Reflector feed.
 
 - **Frontend**: Next.js 15 / React 19 / TypeScript / Tailwind CSS / Stellar Wallets Kit
-- **Contract**: Rust / Soroban SDK 28.0 / `wasm32v1-none` target
+- **Contracts**: Rust / Soroban SDK 28.0.0 / `wasm32v1-none` target
+- **Indexer and keeper**: Node.js / Fastify / Prisma / Postgres / node-cron
+- **Strategy engine**: Python / FastAPI
 - **State management**: Zustand + Immer for wallet state
-- **UI primitives**: Radix UI (popover, tooltip, toggle)
+- **UI primitives**: Radix UI
 
 ## Project structure
 
 ```
-src/
-  app/
-    page.tsx                  → Root page (redirects to vault)
-    layout.tsx                → Root layout
-    vaults/
-      layout.tsx              → Vaults layout
-      [vaultId]/page.tsx      → Vault dashboard page
-  components/
-    stellar/                  → Wallet provider, connect button, SSR guard
-    ui/                       → Radix-based UI primitives (button, input, popover, etc.)
-    Footer.tsx                → Footer component
-  stores/
-    useStellarWalletStore.ts  → Zustand store (address, connected)
-  constants/
-    stellarVaults.ts          → Vault definitions (name, asset, decimals, description)
-  lib/
-    utils.ts                  → Utility helpers
+src/                          → Frontend (Next.js app router)
+  app/                        → Pages: the root redirects to the vault page vaults/[vaultId]
+  components/                 → Vault page components, wallet components (stellar/), UI primitives (ui/)
+  config/                     → Network config and its checks at build time
+  content/                    → Texts of the app
+  hooks/ services/ lib/       → Onchain reads, indexer client, transaction build and send, error table
+  stores/                     → Wallet store (Zustand)
 
 contracts/
-  strategy-vault/
-    src/
-      lib.rs                  → Public contract interface
-      vault.rs                → Share math + multi-asset NAV (the chokepoint)
-      strategy.rs             → Strategy execution + safeguards
-      events.rs               → Onchain event schema (#[contractevent])
-      oracle.rs               → Reflector (SEP-40) integration + circuit breaker
-      storage.rs              → Storage keys, StrategyConfig, TTL helpers
-      errors.rs               → Error enum
-      floor.rs                → Value floor: epoch, ratchet, stop rule
-      test.rs                 → 91 tests
-    Cargo.toml                → Soroban SDK 28.0.0 + OZ Pausable
-  test-router/                → Testnet-only adapter for the safeguard checks (not a DEX)
-  test-oracle/                → Testnet-only mock SEP-40 feed for the safeguard checks
+  strategy-vault/src/
+    lib.rs                    → Public contract interface
+    vault.rs                  → Share math, NAV of all held tokens, payouts
+    strategy.rs               → Trade execution and its checks
+    floor.rs                  → Value floor: epoch, ratchet, stop
+    oracle.rs                 → Reflector (SEP-40) price reads and their checks
+    fees.rs                   → Management, performance and entry fees
+    config_bounds.rs          → Limits of each config value
+    storage.rs                → Storage keys, StrategyConfig, TTL rules
+    events.rs                 → Event schema (#[contractevent])
+    errors.rs                 → Error codes
+    test.rs                   → Tests
+  aquarius-adapter/           → Swap adapter for one Aquarius pool
+  soroswap-adapter/           → Swap adapter for the Soroswap router
+  test-router/                → Testnet-only router for the safeguard checks (not a DEX)
+  test-oracle/                → Testnet-only SEP-40 feed for the safeguard checks
 
-cppi-engine/                  → Strategy engine (FastAPI): CPPI allocation with ratchet steps
-  strategy.py                 → cppi_strategy(), ratchet_floor()
-  main.py                     → POST /strategy/stellar, GET /health
-  backtest/                   → Binance price download + grid backtest, results as PDF/CSV
-  tests/                      → Strategy math and API tests
-
-safeguard-checks/             → Scripts that check the onchain guardrails on testnet
+indexer/                      → API, event ingest, keeper, alerts, referral (Fastify, Prisma, Postgres)
+cppi-engine/                  → Strategy engine (FastAPI): CPPI allocation with ratchet steps, and its backtest
+safeguard-checks/             → Scripts that check the onchain safeguards on a deployed vault
+deployment/                   → Deploy script and its parameter files
 ```
 
-## Smart contract
+## Smart contracts
 
-The contract implements two Stellar standards:
+| Contract | Role |
+|---|---|
+| `contracts/strategy-vault` | The vault: share token, deposits, exits, trade checks, value floor, fees |
+| `contracts/aquarius-adapter` | Swaps through one Aquarius pool, fixed at deployment |
+| `contracts/soroswap-adapter` | Swaps through the Soroswap router, fixed at deployment |
+| `contracts/test-router`, `contracts/test-oracle` | Testnet only. They exist for the safeguard checks |
 
-**SEP-41 (Token)** - vault shares are transferable tokens with `balance`, `transfer`, `approve`, `transfer_from`, `burn`, `burn_from`.
+### Standards
 
-**SEP-56 (Vault)** - full vault interface: `deposit`, `withdraw`, `redeem`, `mint`, plus preview and conversion functions. Rounding favors the vault (down on deposit/redeem, up on withdraw/mint).
+**SEP-41 (token).** The shares are a token: `balance`, `total_supply`, `name`, `symbol`, `decimals`, `transfer`, `approve`, `allowance`, `transfer_from`, `burn`, `burn_from`. One share has the decimals of the base asset plus `decimals_offset`. One difference: `approve` accepts an expiration ledger in the past, and the allowance then reads as 0.
 
-**Strategy execution** (`execute_strategy`) - operator-restricted trades guarded, in order, by: access control → **nonce** (strict, monotonic replay protection) → **deadline** (ledger timestamp) → token allowlist → **router allowlist** (only vetted DEX adapters) → trade-size cap → cooldown → swap → **slippage** (`min_amount_out`, operator floor) → **oracle slippage cap** (`max_slippage_bps`: realized output must clear the oracle-implied minimum, a hard bound the operator cannot loosen) → **value floor** (below). Emits a `strategy` event with `nav_before`/`nav_after`.
+**SEP-40 (oracle).** The vault reads the Reflector price feed. It never accepts a price from a caller.
 
-**Multi-asset NAV** - `total_assets()` returns `base_balance + Σ(risky_balanceᵢ × oracle_priceᵢ)`, valued in the base asset. It is the single chokepoint every conversion/preview funnels through, so share price reflects the whole portfolio. It is a *live* read of balances + oracle prices, never a stored number.
+**SEP-56 (vault).** The vault has the function set and the rounding of SEP-56: `deposit`, `mint`, `withdraw`, `redeem`, `total_assets`, and the `convert_*`, `max_*` and `preview_*` views. Rounding favors the vault: down on deposit and redeem, up on withdraw and mint. The vault does not have the exact SEP-56 signatures. A client that calls the signatures of the SEP-56 text (v0.1.2, status Final Comment Period, last update 2026-11-16) cannot call this vault directly. The differences:
 
-**Oracle (Reflector, SEP-40)** - `get_safe_price` computes the USD cross-rate from `lastprice` and **reverts** on a stale quote, an unavailable quote, or a deviation beyond `deviation_bps` between `lastprice` and the mean of recent `prices()` records (a deviating oracle can therefore never produce a trade). The vault never accepts an executor-supplied price. Reflector is the primary source in Tranche 1; a DEX-TWAP primary layer (Soroswap/Phoenix pools) lands with the DEX adapters in Tranche 2, demoting the external feed to a sanity check per the target architecture.
+| Point | SEP-56 v0.1.2 | This vault |
+|---|---|---|
+| Asset view | `query_asset()` | `asset()` |
+| Arguments | `deposit(assets, receiver, from, operator)`, `mint(shares, receiver, from, operator)`, `withdraw(assets, receiver, owner, operator)`, `redeem(shares, receiver, owner, operator)` | `deposit(from, assets, receiver)`, `mint(from, shares, receiver)`, `withdraw(owner, assets, receiver)`, `redeem(owner, shares, receiver)`. There is no `operator` argument: `from` or `owner` signs the call |
+| `deposit` event | topics `[deposit, operator, from, receiver]`, data map `{assets, shares}` | topics `[deposit, from, receiver]`, data vec `[assets, shares]` |
+| `withdraw` event | topics `[withdraw, operator, receiver, owner]`, data map `{assets, shares}` | topics `[withdraw, owner, receiver]`, data vec `[assets, shares]` |
+| `total_assets()` | The balance of the underlying asset | The NAV in base units: the base balance plus each other held token at the oracle price. The call fails when a price check fails |
+| `max_withdraw`, `max_redeem` | Limited by the shares of the owner | Also limited by the base balance of the vault, because `withdraw` and `redeem` pay only the base asset |
+| Other exit | None | `redeem_in_kind(owner, shares, receiver)` |
 
-**Value floor** - the protection the product promises, enforced onchain. The vault measures the value of one share in the **safe asset** (`safe_asset`; for the product, USDC, while the base asset XLM is the risky leg). An admin starts an epoch with `start_epoch`; the floor is `floor_bps` of the share value at that moment, and it **ratchets**: each new high that clears one more `lockin_bps` step raises the floor by that step, and it never comes down. After a swap, a trade that **adds risk** (its `token_out` is not the safe asset) must leave the share value at or above the floor, and it is refused outright once the value is at or under the floor: **the strategy has stopped**. A trade into the safe asset is always allowed, so the vault can protect itself even after a gap. During the stop, `deposit` and `mint` are refused, and `redeem_in_kind` opens. `withdraw` and `redeem` are never touched. `get_epoch`, `share_value_safe`, and `strategy_stopped` expose the state.
+### Roles
 
-**Emergency pause (OZ Pausable)** - a guardian (or admin) can `pause`/`unpause`. Pause halts `deposit`/`mint`/`execute_strategy`; `withdraw`/`redeem`/`redeem_in_kind` stay callable.
+| Role | Calls |
+|---|---|
+| Admin | `set_config` (inside the limits of the code), `set_operator`, `set_guardian`, `set_fee_recipient`, `set_deposit_cap`, `propose_admin`, `start_epoch`, `upgrade`, `lock_code`, `pause`, `unpause` |
+| Operator | `execute_strategy` |
+| Guardian | `pause`, `unpause` |
+| Fee recipient | No call. It receives the fee shares |
+| Anyone | `deposit` and `mint` with the signature of `from`, `withdraw`, `redeem` and `redeem_in_kind` with the signature of `owner`, the share token calls, `collect_fees`, `record_stop`, the views |
 
-**User Exit Guarantee** - `withdraw`/`redeem` read real onchain balances and pay in the base asset. When the vault holds only base (the keeper-maintained buffer), they always succeed regardless of strategy or oracle state. When the vault holds mostly the safe asset, a large withdrawal can fail for lack of base. After the stop rule, `redeem_in_kind` pays each holder their part of every held token, with no swap, and it stays open during a pause. It needs a working oracle to detect the stop.
+- The admin is trusted. It can change the config inside the limits, also the price feed and the adapters. It can replace the code until it calls `lock_code`.
+- The operator is not trusted with funds. A holder of the operator key can only send trades that pass each check below.
+- The guardian can stop deposits and trades. It cannot stop an exit.
+- A new admin must accept the role: `propose_admin`, then `accept_admin` from the proposed address.
 
-**Virtual offset** - `decimals_offset` (config) hardens against share inflation / rounding attacks on empty vaults.
+### Deposits
 
-**Fees** - management (`mgmt_fee_bps`, per year) and performance (`perf_fee_bps`, on profit above a **high-water mark**) fees accrue via permissionless `collect_fees()` and at the start of each `deposit`/`mint`, paid by minting shares to the fee recipient (dilution). Both default to 0 until parameters are set per deployment.
+`deposit(from, assets, receiver)` and `mint(from, shares, receiver)` take the base asset and mint shares. The steps of `deposit`, in order:
 
-### Event schema (frozen - the indexer is built against it)
+1. A pause refuses the call (1000).
+2. `from` signs. An amount of 0 or less fails (10 for `deposit`, 13 for `mint`).
+3. The vault reads the NAV on strict prices (40, 41, 42, 51; see [Oracle](#oracle)).
+4. The vault collects the pending fees.
+5. After the stop, or with the share value at or under the floor, the call fails (44).
+6. The total assets after the deposit, the entry fee included, must stay within the deposit cap (49). A cap of 0 closes deposits.
+7. The entry fee is `entry_fee_bps` of the assets, rounded up. It stays in the vault, for the holders. The shares come from the assets after the fee. A deposit that gives 0 shares fails (10).
+
+`mint` computes its assets, with the entry fee, before the cap check. `max_deposit` gives the room under the cap. It gives 0 during a pause, after the stop, at or under the floor, on a price error, and when the cap is full. `preview_deposit` and `preview_mint` include the entry fee.
+
+The share math uses a virtual offset (`decimals_offset`) against share inflation and rounding attacks on an empty vault.
+
+### Exits
+
+- `withdraw(owner, assets, receiver)` and `redeem(owner, shares, receiver)` pay the base asset only. They cannot pay more than the base balance of the vault. `max_withdraw` and `max_redeem` give the limit.
+- `redeem_in_kind(owner, shares, receiver)` is open in each state, also during a pause. Before the stop, it pays the value of the shares in the base asset first. The part over the base balance comes as the same fraction of each other allowed token. After the stop, it pays the part of each held token that the shares own, with no swap. It returns the list of paid amounts.
+- A receiver must be able to receive each paid token. For USDC, the receiver needs a trustline.
+
+No fee applies to an exit. A pause does not block an exit.
+
+An exit needs a valid price when the vault holds a token other than the base asset: the price must be fresh and inside the deviation limit. While the feed gives no such price, an exit waits. This version has no exit without a price.
+
+### Strategy trades
+
+`execute_strategy(operator, router, token_in, token_out, amount_in, min_amount_out, nonce, deadline, path)` runs one swap. A trade whose `token_out` is the safe asset removes risk. Each other trade adds risk. The checks, in order:
+
+| # | Check | Error |
+|---|---|---|
+| 1 | The vault is not paused | 1000 |
+| 2 | The operator signs, and it is the stored operator | 20 |
+| 3 | `nonce` equals the stored nonce | 26 |
+| 4 | The ledger time is not after `deadline` | 27 |
+| 5 | Both tokens are in `allowed_tokens` | 21 |
+| 6 | The router is in `allowed_routers` | 29 |
+| 7 | `amount_in` is above 0 and at most `max_trade_size` | 22 |
+| 8 | `cooldown_period` has passed since the last trade | 23 |
+| 9 | No stop is recorded, for a trade that adds risk | 44 |
+| 10 | The vault reads the prices and the NAV: strict prices for a trade that adds risk, de-risk prices for a trade into the safe asset (see [Oracle](#oracle)) | 40, 42. Also 41, 51 for a trade that adds risk |
+| 11 | The swap runs. The vault measures the change of its own balance of `token_out` | |
+| 12 | The output is at least `min_amount_out` (the minimum of the operator) | 24 |
+| 13 | The output is at least the oracle value of the input minus `max_slippage_bps`. The operator cannot loosen this cap | 43 |
+| 14 | An epoch is live (45). On checked prices, a new high before the trade first raises the floor. For a trade that adds risk: the share value before the trade is above the floor (44), and the share value after it is at or above the floor (28) | 45, 44, 28 |
+| 15 | The vault stores the new nonce and the time, and emits `strategy` with `nav_before` and `nav_after` | |
+
+A trade that removes risk passes with a price that has no reference or is outside the deviation limit, so that the vault can sell in a fast fall. It still needs a fresh price, the minimum of the operator and the oracle cap. A pause blocks each trade. The vault does not use `path`: the adapter sets the route.
+
+### Oracle
+
+For a price, the vault reads `lastprice` and `prices(asset, 6)` of the Reflector feed for the token and for the base asset, and divides the two USD prices. No price, a price of 0 or less, a quote dated in the future, or a token with no symbol is an error (42). A quote older than `staleness` is an error (40). Both apply to each caller. A price takes the worse status of its two legs.
+
+The deviation check compares the last price with a reference. The reference is the mean of the records that are older than the last price, have a price above 0, and are at most 3,600 s older. With fewer than 3 such records, the price has no reference. The price deviates when it is more than `deviation_bps` away from the reference.
+
+| Use | Calls | No reference | Deviation |
+|---|---|---|---|
+| Strict | `deposit`, `mint`, `collect_fees`, `start_epoch`, `record_stop`, trades that add risk, and the views `preview_deposit`, `preview_mint`, `max_deposit`, `safe_price` | error 51 | error 41 |
+| Exit | `withdraw`, `redeem`, `redeem_in_kind`, and the views `total_assets`, `convert_to_shares`, `convert_to_assets`, `max_withdraw`, `max_redeem`, `preview_withdraw`, `preview_redeem`, `share_value_safe`, `strategy_stopped` | passes | error 41 |
+| De-risk | trades into the safe asset, and the view `de_risk_state` | passes | passes |
+
+A "checked" price has a reference and is inside the limit. The vault writes the floor or the stop only when each price of the call is checked. With another price, a trade into the safe asset or a `redeem_in_kind` passes and does not write the epoch.
+
+### Value floor, stop and epoch
+
+The vault measures the value of one share in the safe asset.
+
+- **Epoch.** The admin starts an epoch with `start_epoch`. The vault needs shares (50). The floor is `floor_bps` of the share value at that moment.
+- **Ratchet.** The floor rises only in a trade on checked prices. When the share value is a new high that clears one more step of `lockin_bps` of the start value, the floor rises by that step. The floor never goes down inside an epoch. A `lockin_bps` of 0 disables the ratchet.
+- **Stop.** The strategy stops when the share value is at or under the floor. The vault records the stop when a call sees this on checked prices: `record_stop` (anyone can call it), a trade into the safe asset, or `redeem_in_kind`.
+- **Restart.** A recorded stop stays until one of two events. `start_epoch` clears it, but only after `restart_delay` (48). The burn of the last share ends the epoch and clears the stop: the next `start_epoch` then needs no delay. A live epoch cannot restart (46).
+
+| Call | No epoch | Live epoch | Stopped |
+|---|---|---|---|
+| `deposit`, `mint` | yes | yes while the share value is above the floor, else 44 | 44 |
+| `withdraw`, `redeem` | yes | yes | yes |
+| `redeem_in_kind` | base asset first | base asset first. At or under the floor: pro rata. On checked prices the stop is recorded | pro rata |
+| Trade that adds risk | 45 | yes, with check 14 | 44 |
+| Trade into the safe asset | 45 | yes. On checked prices, the stop is recorded when the share value before or after the trade is at or under the floor | yes, the floor does not move |
+| `collect_fees` | yes | yes | yes |
+| `start_epoch` | yes, with shares | 46 | after `restart_delay`, else 48 |
+| `record_stop` | 45 | records the stop, or 47 when the value is above the floor | returns the stored time |
+
+Views: `get_epoch`, `share_value_safe`, `strategy_stopped`, `de_risk_state`.
+
+**What the floor does not do.** The vault does not sell by itself. The keeper sends the trades into the safe asset. In a fast fall, during a pause, or while the keeper or the price feed is down, the share value can go under the floor. The floor limits the trades that add risk, and it sets the level of the stop. It is not a guarantee of the share value.
+
+### Pause
+
+The guardian or the admin calls `pause(caller)` and `unpause(caller)`. A pause blocks `deposit`, `mint` and `execute_strategy`. It does not block `withdraw`, `redeem`, `redeem_in_kind`, `record_stop`, `collect_fees` or the share token calls.
+
+### Fees
+
+- **Management fee**: `mgmt_fee_bps` of the NAV for each year, by time.
+- **Performance fee**: `perf_fee_bps` of the gain of the share price above a high-water mark. The share price is in the base asset (XLM). When XLM falls while the vault holds USDC, the share price in XLM goes up. A performance fee can then apply while the value in US dollars is lower.
+- **Entry fee**: `entry_fee_bps` of each deposit. It stays in the vault and goes to no address. It pays the holders for a deposit at a late oracle price.
+
+The vault pays the management fee and the performance fee as new shares for the fee recipient. `collect_fees` is open to anyone. The fee step also runs in `deposit`, `mint` and `start_epoch`, before the share value is used. `withdraw` and `redeem` do not run it. After each deposit, the high-water mark becomes the larger of the mark and the new share price, so a deposit is never charged as a gain.
+
+### Upgrade and code lock
+
+- `upgrade(new_wasm_hash)`: the admin replaces the code of the vault with an uploaded Wasm. The address, the storage and the balances stay. The new code runs from the next call. The constructor does not run again. The call has no pause check, so that a fix is possible in each state.
+- `lock_code()`: the admin removes this power for ever. No call can clear the lock. After it, `upgrade` fails (36).
+- `code_locked()` gives the state. Each upgrade emits `upgraded` with the new hash. The lock emits `code_locked`.
+- The adapters have no owner, no setter and no upgrade entry point.
+
+The network does not check that the new code is a vault. A wrong code can break the vault for ever. The procedure for an upgrade:
+
+1. Build the new code from a tagged commit. Record the sha256 of the Wasm.
+2. Upload the Wasm with `stellar contract upload`. The upload does not change the vault.
+3. Upgrade a testnet vault to the same hash. Read back the config, the supply and one balance. Run one deposit and one withdrawal.
+4. Each signer of the admin checks the hash. The hash is an argument of the call, so each signer signs the exact code.
+5. The admin calls `upgrade`. Read the code hash and the state of the vault again.
+
+This version holds no migration code. A later version that changes a stored type must bring its migration step.
+
+### Storage life
+
+The vault extends an entry to 3,110,400 ledgers (about 180 days) when its life is at or under 518,400 ledgers (about 30 days). The constructor, `accept_admin` and each call that the operator, the admin or the guardian signs extend the instance and the code. A user call extends only the balance or the allowance that it uses. The `keepAlive` step of the indexer also extends the instance and the code from outside, with the operator key.
+
+### Event schema (the indexer is built against it)
 
 | Event | Topics | Data |
 |---|---|---|
-| `deposit` | `[deposit, from, receiver]` | `[assets, shares]` |
-| `withdraw` | `[withdraw, owner, receiver]` | `[assets, shares]` |
-| `transfer` | `[transfer, from, to]` | `amount` |
-| `approve` | `[approve, from, spender]` | `[amount, expiration_ledger]` |
-| `burn` | `[burn, from]` | `amount` |
-| `fees` | `[fees, recipient]` | `[mgmt_fee, perf_fee, shares_minted]` |
-| `strategy` | `[strategy, operator]` | `[nonce, token_in, token_out, amount_in, amount_out, nav_before, nav_after]` |
-| `paused` / `unpaused` | per OZ Pausable | - |
+| `deposit` | `[deposit, from: Address, receiver: Address]` | vec `[assets: i128, shares: i128]` |
+| `withdraw` | `[withdraw, owner: Address, receiver: Address]` | vec `[assets: i128, shares: i128]` |
+| `transfer` | `[transfer, from: Address, to: Address]` | `amount: i128` |
+| `approve` | `[approve, from: Address, spender: Address]` | vec `[amount: i128, expiration_ledger: u32]` |
+| `burn` | `[burn, from: Address]` | `amount: i128` |
+| `fees` | `[fees, recipient: Address]` | vec `[mgmt_fee: i128, perf_fee: i128, shares_minted: i128]` |
+| `strategy` | `[strategy, operator: Address]` | vec `[nonce: u64, token_in: Address, token_out: Address, amount_in: i128, amount_out: i128, nav_before: i128, nav_after: i128]` |
+| `config` | `[config, admin: Address]` | the full `StrategyConfig` (a map) |
+| `role_set` | `[role_set, role: Symbol]` | vec `[previous: Option<Address>, new: Address]` |
+| `admin_proposed` | `[admin_proposed, admin: Address]` | vec `[pending: Option<Address>]` |
+| `epoch` | `[epoch, kind: Symbol]` | vec `[value: i128, initial: i128, hwm: i128, floor: i128, stopped_at: u64]` |
+| `deposit_cap` | `[deposit_cap, admin: Address]` | vec `[previous: Option<i128>, new: i128]` |
+| `upgraded` | `[upgraded, admin: Address]` | `new_wasm_hash: BytesN<32>` |
+| `code_locked` | `[code_locked, admin: Address]` | empty vec `[]` |
+| `paused` / `unpaused` | `[paused]` / `[unpaused]` (OZ Pausable) | empty map `{}` |
 
-> Note: there is intentionally **no** `circuit_broken` event - the oracle halt is a revert, and Soroban rolls back events on revert, so the durable signal is the `OracleDeviation`/`OracleStale` error on the failed transaction.
+- `deposit` carries the assets before the entry fee. `mint` emits `deposit` too.
+- `redeem_in_kind` emits `withdraw`. Its `assets` field is the value of the burned shares in base units at the oracle price, because the payout can hold several tokens.
+- `role_set`: `role` is `admin`, `operator`, `guardian` or `fee_recipient`. `previous` is void when the constructor sets the role.
+- `epoch`: `kind` is `start`, `stop` or `end`. The four values are share values in the safe asset, scaled by 10^14. `stopped_at` is the ledger time of the stop, or 0. At `end`, `value` is 0 and the other fields are those of the epoch that ends.
+- The constructor emits `role_set` for each role, `config` and `deposit_cap`.
+- A refused call emits no event: Soroban drops the events of a failed transaction. The error code of the failed transaction is the record.
 
-> Note: `redeem_in_kind` emits `withdraw`. Its `assets` field is the value of the burned shares in base units at the oracle price, because the payout holds several tokens.
+### Error codes
+
+| Code | Name | Code | Name |
+|---|---|---|---|
+| 10 | `InvalidDepositAmount` | 32 | `InvalidConfig` |
+| 11 | `InvalidWithdrawAmount` | 33 | `ImmutableConfig` |
+| 12 | `InsufficientShares` | 34 | `TokenStillHeld` |
+| 13 | `InvalidMintAmount` | 35 | `NoPendingAdmin` |
+| 14 | `InvalidRedeemAmount` | 36 | `CodeLocked` |
+| 15 | `InsufficientAllowance` | 40 | `OracleStale` |
+| 16 | `InsufficientBalance` | 41 | `OracleDeviation` |
+| 20 | `UnauthorizedOperator` | 42 | `PriceUnavailable` |
+| 21 | `TokenNotAllowed` | 43 | `SlippageCapExceeded` |
+| 22 | `TradeSizeExceeded` | 44 | `StrategyStopped` |
+| 23 | `CooldownNotElapsed` | 45 | `EpochNotStarted` |
+| 24 | `SlippageExceeded` | 46 | `EpochActive` |
+| 25 | `UnauthorizedGuardian` | 47 | `StrategyNotStopped` |
+| 26 | `NonceMismatch` | 48 | `RestartTooEarly` |
+| 27 | `DeadlineExpired` | 49 | `DepositCapExceeded` |
+| 28 | `FloorBreached` | 50 | `NoShares` |
+| 29 | `RouterNotAllowed` | 51 | `NoPriceHistory` |
+| 30 | `MathOverflow` | 1000 | paused (OZ Pausable) |
+| 31 | `AlreadyInitialized` | 1001 | not paused (OZ Pausable) |
 
 ### Config (`StrategyConfig`)
 
-`max_trade_size` (base units) · `cooldown_period` (s) · `allowed_tokens` (swap allowlist) · `allowed_routers` (venue allowlist) · `max_slippage_bps` (hard onchain cap vs oracle price) · `safe_asset` (the token the floor is measured in; must be allowlisted) · `floor_bps` (protected share of the epoch-start share value) · `lockin_bps` (profit lock-in step; 0 disables the ratchet) · `reflector_id` (oracle) · `asset_symbols` (token → Reflector ticker) · `deviation_bps` · `staleness` (s) · `decimals_offset` · `mgmt_fee_bps` · `perf_fee_bps`. Risk parameters are set deliberately per deployment, not defaulted.
+The constructor and `set_config` refuse a config outside these limits (32). The limits are constants in `config_bounds.rs`.
 
-### Build & deploy (stellar-cli)
+| Field | Meaning | Limit |
+|---|---|---|
+| `max_trade_size` | Largest `amount_in` of one trade | above 0 |
+| `cooldown_period` | Seconds between two trades | at most 86,400 |
+| `allowed_tokens` | Tokens that the vault can hold and trade | 1 to 4, with the base asset, no duplicate. Each token has the decimals of the base asset and a symbol. A token that the vault holds cannot leave the list (34) |
+| `allowed_routers` | Adapters that a trade can use | at most 4 |
+| `max_slippage_bps` | Oracle cap of check 13 | at most 500 |
+| `safe_asset` | Token that measures the share value and the floor | in `allowed_tokens` (21). No change while an epoch is live (46) |
+| `floor_bps` | Floor, as a part of the share value at the epoch start | 1 to 9,500 |
+| `lockin_bps` | Step of the ratchet, as a part of the share value at the epoch start | no limit in the code. 0 disables it |
+| `restart_delay` | Seconds between a recorded stop and the next `start_epoch` | at most 2,592,000. Fixed at construction (33) |
+| `reflector_id` | Price feed contract | |
+| `asset_symbols` | Token to feed symbol | one symbol for each allowed token |
+| `deviation_bps` | Limit of the deviation check | 100 to 2,000 |
+| `staleness` | Oldest accepted price, in seconds | 400 to 3,600 |
+| `decimals_offset` | Virtual offset of the share math | at most 6. Fixed at construction (33) |
+| `mgmt_fee_bps` | Management fee for each year | at most 500 |
+| `perf_fee_bps` | Performance fee | at most 3,000 |
+| `entry_fee_bps` | Entry fee | at most 100 |
+
+The deposit cap is not a config field. It is a constructor argument, and the admin changes it with `set_deposit_cap`. Both refuse a negative cap (32).
+
+The config values have no default in the code: each deployment sets its own. The limits of `config_bounds.rs`, the reference rule of `oracle.rs` (6 records, 3 records, 3,600 s) and the storage life values of `storage.rs` are constants of the code. A change of one of them needs a new build.
+
+### Adapters
+
+The vault sends `amount_in` to an allowlisted adapter and calls `swap(token_in, token_out, amount_in, to)`. The adapter swaps and forwards the output to the vault. The vault trusts only the change of its own balance, not the value that the adapter returns.
+
+- **Aquarius adapter.** The constructor stores one pool and its two tokens. It refuses a pool with another number of tokens. `swap` allows one transfer of `amount_in` to the pool and calls the pool with a minimum of 0. Then it forwards the output to the vault and sends back the input that the pool did not take. It returns the output amount.
+- **Soroswap adapter.** The constructor stores the router. `swap` allows one transfer of `amount_in` to the pair of the two tokens and calls `swap_exact_tokens_for_tokens` with a minimum of 0. Then it forwards the output and sends back the input that the pair did not take.
+- The adapters pass a minimum of 0 because the vault holds the real limits (checks 12 and 13) in the same transaction. A bad price reverts the whole trade.
+- Anyone can call `swap` of an adapter. After a swap, the adapter holds none of the input or the output of that swap. A token sent to an adapter outside a swap is not protected.
+- The pool code gives two powers to Aquarius: its admin roles can stop the swaps of a pool, and its release owner contract can replace the pool code. The creator of a pool has neither power. If the swaps stop, the vault cannot trade through that adapter until the admin allows another one.
+
+### Build and test
+
+Prerequisites: Rust (pinned in `rust-toolchain.toml`, with the `wasm32v1-none` target) and `stellar-cli`: 25.2.0 or later for the build, 28.1.0 or later for the deploy script and the safeguard checks.
 
 ```sh
-# Zero-warning wasm build (the OZ crates require stellar-cli ≥ 25.2.0)
-cd contracts/strategy-vault && stellar contract build
-# Coverage
-cargo llvm-cov --summary-only
-# Deploy the vault to testnet. The constructor sets the roles and the config.
-stellar contract deploy --wasm ../../target/wasm32v1-none/release/strategy_vault.wasm \
-  --source <identity> --network testnet \
-  -- --admin <address> --asset <token> --operator <address> \
-  --name <name> --symbol <symbol> --decimals <share decimals> --config '<StrategyConfig JSON>'
-# Deploy the Soroswap adapter. The router cannot change after deployment.
-stellar contract deploy --wasm ../../target/wasm32v1-none/release/soroswap_adapter.wasm \
-  --source <identity> --network testnet \
-  -- --router <soroswap router id>
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked
+stellar contract build
+cargo llvm-cov --workspace --locked --summary-only \
+  --exclude test-router --exclude test-oracle --ignore-filename-regex '(^|/)test[^/]*\.rs$'
 ```
+
+Result on 2026-12-09: 300 tests pass (236 vault, 34 Aquarius adapter, 28 Soroswap adapter, 2 test oracle), with no warning from clippy or from the build. Line coverage of the source files of the vault and the two adapters, without the test files: 98.28% (1,803 lines, 31 not covered).
+
+### Deploy
+
+`deployment/vault-deploy.sh` deploys the contracts from a local build and then checks the result onchain. Its input is one parameter file. A parameter file holds no secret.
+
+```sh
+stellar contract build
+DEPLOYER=<identity> deployment/vault-deploy.sh deployment/vault-params.testnet.json
+```
+
+| Parameter file | Content |
+|---|---|
+| `deployment/vault-params.testnet.json` | A vault with the Reflector testnet feed, the Aquarius adapter and the Soroswap adapter. The admin is not the deployer |
+| `deployment/vault-params.testnet-staged.json` | A vault for `safeguard-checks/run_scenarios.sh` and `run_stress.sh`: test oracle, test router, a short `restart_delay`. The deployer is the admin (testnet only) |
+
+The script, in order:
+
+1. It compares the network name of the file with the passphrase of the file and with the passphrase that the RPC server gives. A difference stops the script.
+2. It deploys each adapter that the file names, then the test router and the test oracle with their test market and quotes, when the file names them, then the vault.
+3. It compares the onchain wasm hash of each contract with the sha256 of the local file.
+4. It reads each getter of the vault and the six constructor events (`role_set` for the four roles, `config`, `deposit_cap`), and compares them with the file.
+5. It checks that the deployer holds no role. On a network other than testnet, a deployer that is the admin is a FAIL.
+6. It sends the seed deposit when the file has one.
+7. It prints each admin step (`start_epoch`) as commands for the signers: build, simulate, sign, send. The script does not need the admin key. Only when the file makes the deployer the admin (testnet only) does the script send the step itself.
+
+A failed deploy or send stops the script. A failed check does not stop it: the script counts it, skips the seed deposit and the admin steps, and ends with `RESULT: FAIL`. The last line is `RESULT: PASS` or `RESULT: FAIL`. `RECORD_FILE=<path>` writes the ids, the wasm hashes and the transactions to a file. `DEPLOYER=<identity> deployment/vault-deploy.sh --verify <record file>` runs the network check and the checks of steps 3 to 5 again on that deployment. It needs the local build of each contract.
+
+Use `stellar-cli` 28.1.0 or later for the calls (`STELLAR_BIN=<path>`): version 27.0.0 cannot simulate a call that touches an Aquarius testnet pool.
+
+The constructor call without the script:
+
+```sh
+stellar contract deploy \
+  --wasm target/wasm32v1-none/release/strategy_vault.wasm \
+  --source <deployer> --network testnet \
+  -- --admin <G...> --asset <base asset contract> --operator <G...> --guardian <G...> \
+  --fee_recipient <G...> --name "<name>" --symbol "<symbol>" \
+  --config '<StrategyConfig as JSON>' --deposit_cap <base units>
+```
+
+The share decimals are not an argument: they are the decimals of the base asset plus `decimals_offset`.
 
 ## How to run the frontend
 
@@ -135,54 +372,75 @@ pnpm install
 pnpm dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The root page redirects to the vault dashboard.
+Open [http://localhost:3000](http://localhost:3000). The root page redirects to the vault page.
 
-## How to build the contract
+`NEXT_PUBLIC_STELLAR_NETWORK` selects the network. Env vars: see `.env.example`. Checks: `pnpm typecheck`, `pnpm lint`, `pnpm test`.
 
-Prerequisites: Rust (pinned via `rust-toolchain.toml`), `wasm32v1-none` target
-
-```sh
-# Add the WASM target (once) - rust-toolchain.toml also installs it automatically
-rustup target add wasm32v1-none
-
-# Run tests
-cd contracts/strategy-vault
-cargo test
-
-# Build optimized WASM (zero warnings)
-cargo build --target wasm32v1-none --release
-```
+The app reads the position, the limits and the vault state from the chain. It reads the history, the charts and the strategy activity from the indexer.
 
 ## Indexer (`indexer/`)
 
-A single Railway-style service - **Fastify API + embedded `node-cron` poller + Prisma + Postgres** - that indexes the vault's onchain events and serves vault metrics to the dashboard.
+One codebase: **Fastify API + embedded `node-cron` cycle + Prisma + Postgres**. It indexes the events of the vault, serves the metrics to the app, and runs the keeper.
 
-- **Ingest:** each cycle pulls Soroban `getEvents` for the vault contract, decodes base64 XDR (`scValToNative`), and upserts on the event TOID (idempotent - re-ingest yields zero duplicates). Maintains `user_position` from share-moving events.
-- **Snapshots/metrics:** reads `total_assets` (NAV) / `total_supply` / balances via RPC each cycle → TVL, allocation split, trailing share-price performance + APY.
-- **API:** `GET /vaults/:id/stats`, `/vaults/:id/history?range=`, `/users/:address/positions` (p95 < 1s on indexed Postgres).
-- **Dashboard:** `src/app/vaults/[vaultId]/page.tsx` reads this API (`src/services/indexer.ts`, `src/hooks/useVaultData.ts`) - TVL, allocation, and positions come from indexed data, not live RPC.
-- **Keeper** (`keeper.ts`, off by default): once per cycle, reads the vault, asks the strategy engine for the target allocation with per-share values in the safe asset, and sends at most one `execute_strategy` through the allowlisted DEX adapter. Every decision is stored (`strategy_run`) and served at `/vaults/:id/strategy-runs`. The vault checks the trade again onchain; the keeper only proposes. `risk.ts` writes a risk snapshot each cycle (value against the floor, epoch, stop, oracle, pause) and raises alerts (`alerts.ts`: Telegram or webhook).
-- **Referral** (`referral.ts`), without a contract change. A Soroban transaction cannot carry a memo, so the code cannot ride on the deposit. Instead the referred wallet signs a plain message (SEP-53) that names the code, the wallet and the vault; the indexer verifies the signature and keeps it with the binding, so anyone can repeat the check. The first deposit of that wallet is then linked to the binding by its transaction hash. One code per wallet (`GET /referrals/code/:address`); a wallet that already holds shares cannot be referred, and the first binding stays. The vault pays its fees by minting shares to the fee recipient (`fees` event), which dilutes every holder pro rata; on each `fees` event the indexer credits the referrer with `REFERRAL_REFERRER_SHARE_BPS` of the referee's part of the performance fee, in vault shares (`referral_reward`, pending until the treasury pays it with `scripts/pay-referrals.ts` and the payout hash is written back). Routes: `/referrals/message`, `POST /referrals/claim`, `/referrals/:code`, `/users/:address/referrals`.
-- **Testnet market maker** (`poolAlign.ts`, `TESTNET_POOL_ALIGN=true`): a testnet-only step that keeps the Soroswap pool of the two vault legs at the oracle price. On mainnet, arbitrage traders do this within seconds, which is what lets the vault hold a 1% oracle cap (`max_slippage_bps`). Testnet has no arbitrage traders: its pools drift away from the feed and the vault then refuses every trade with error 43, correctly. This step sells the cheap side into the pool (test tokens from the Soroswap faucet) until the reserves sit at the feed ratio, so the same cap and the same contract run on both networks. It refuses to run under any network passphrase other than the testnet one.
+- **Network and settings.** `STELLAR_NETWORK` selects `testnet` or `mainnet`. On mainnet each risk parameter, each threshold and each address setting needs an explicit value, and the service refuses to start with one message that lists each problem. `SERVICE_MODE` is `all` (one service), `api` (the API only, and it refuses to start with a signing key) or `worker` (the cycle and the keeper. It serves only `/live` and `/health`).
+- **Cycle.** One cycle runs its steps in a fixed order: the lease and the network preflight, then the vault state and the keeper, then the event ingest, the prices and the watch steps. A failure of the lease or of the preflight stops the cycle. A failure of another step does not stop the next step. Each result is stored (`cycle_step`). A database lease makes sure that only one instance runs the cycle. `GET /live` answers while the process runs. `GET /health` answers 503 when the data is stale.
+- **Ingest.** Each cycle reads the events of the vault with `getEvents` and stores each event with its transaction hash in one database transaction. The cursor never passes an event that is not stored. A gap raises an alert. `user_position` follows the share events, and a check compares it with the onchain `balance` and `total_supply`.
+- **Snapshots and metrics.** Each cycle reads the NAV, the supply and the balances: TVL, allocation, share price history and APY.
+- **Risk snapshot.** Each cycle stores the share value against the floor, the epoch, the stop, the oracle state and the pause, also when the keeper is off.
+- **API.** `GET /vaults/:id/stats`, `/vaults/:id/history?range=`, `/vaults/:id/risk`, `/vaults/:id/strategy-runs`, `/vaults/:id/strategy-events`, `/vaults/:id/governance-events`, `/vaults/:id/referral-log`, `/users/:address/positions`, `/users/:address/vaults/:id/history`, `/prices/:symbol`, `/meta`, and the referral routes below. Each route has an input schema and one error format. With the rate limit values set (`API_RATE_LIMIT_MAX`, `API_WRITE_RATE_LIMIT_MAX`, `API_RATE_LIMIT_WINDOW_SECONDS`; required on mainnet), each route except `/live` and `/health` also has a rate limit.
+- **Event routes.** `strategy-events` lists the onchain `strategy` events. `governance-events` lists the admin events: config, roles, admin proposal, epoch, deposit cap, upgrade, code lock, pause. Each row has its transaction hash.
+- **Alerts** (`alerts.ts`: Telegram or webhook): floor reached, low cushion, oracle, pause, epoch not started, no shares, engine down, engine answer refused, trade not confirmed, cycle failing, failed network preflight, ingest gap, position drift, low operator balance, low TTL, and a change of the code of the vault, of the keeper adapter or of its pool.
+- **Chain watch and TTL keep-alive.** `chainWatch.ts` reads the operator balance, and the life and the code hash of the vault, of the keeper adapter (`KEEPER_ROUTER_ID`) and of its pool. `ttlKeepAlive.ts` extends the instance and the code of the vault, with the operator key, when their life is under `TTL_EXTEND_BELOW_LEDGERS`.
+
+### Keeper
+
+The keeper (`keeper.ts`, off by default) signs with the operator key. The vault checks each trade again onchain: the keeper only proposes.
+
+- Once in each cycle, it reads the vault, asks the strategy engine for the target allocation, and sends one `execute_strategy` when the allocation is away from the target. When that trade fails onchain, it tries one more time in the same cycle.
+- After the stop, it sells the risky balance into the safe asset in steps of `max_trade_size`, with no engine call. It never buys the risky asset then. When the stop is not recorded yet, it calls `record_stop`.
+- When the strict price view fails with 41 or 51, it uses `de_risk_state` and sends only trades into the safe asset.
+- For a trade into the safe asset, the minimum output comes from a simulation of the trade minus `KEEPER_SLIPPAGE_BPS`. It is never under the oracle cap of the vault.
+- It writes each trade to the database before the send (`strategy_run`), with the hash and the validity time. While a sent trade can still reach a ledger, the keeper sends no other trade. A send that the network did not take is not a trade.
+- `KEEPER_DRY_RUN=true` runs each step except the send.
+- Each decision is served at `/vaults/:id/strategy-runs`.
+
+### Referral
+
+The referral needs no contract change. A Soroban transaction cannot carry a memo, so the code cannot ride on the deposit.
+
+- The referred wallet signs a plain message (SEP-53) that names the code, the wallet, the vault, the network and the app domain. The indexer verifies the signature and keeps it with the binding, so anyone can repeat the check. On testnet, the indexer also accepts the claim text of the earlier version.
+- The first deposit of that wallet is linked to the binding by its transaction hash. One code for each wallet. A wallet that already holds shares cannot be referred, and the first binding stays.
+- The vault pays its fees as new shares for the fee recipient (`fees` event). On each `fees` event, the indexer credits the referrer with `REFERRAL_REFERRER_SHARE_BPS` of the part of the performance fee that comes from the referred wallet, in vault shares.
+- The treasury pays the rewards with `indexer/src/scripts/referral-payout.ts`. The script writes a batch row with the transaction hash before it sends, and it never sends a batch twice.
+- `GET /vaults/:id/referral-log` is the public log. `indexer/src/scripts/referral-proof-check.ts` repeats each check from public data.
+- Routes: `/referrals/message`, `POST /referrals/claim`, `/referrals/code-message`, `POST /referrals/code`, `/referrals/code/:address`, `/referrals/:code`, `/users/:address/referrals`.
+
+### Testnet market maker
+
+`poolAlign.ts` (`TESTNET_POOL_ALIGN=true`) is a testnet-only step that keeps the Soroswap pair of the two vault tokens at the oracle price. On mainnet, arbitrage traders do this. Testnet has none: its pools drift away from the feed, and the vault then refuses each trade with error 43, correctly. The step refuses to run under a network passphrase other than the testnet one. On mainnet the service refuses to start with `TESTNET_POOL_ALIGN=true`.
+
+### Run
 
 ```sh
 cd indexer
 cp .env.example .env          # set DATABASE_URL + VAULT_CONTRACT_ID
 pnpm install
 pnpm migrate:dev              # create tables
-pnpm dev                      # Fastify on :8080, polls every CRON_INTERVAL_SECONDS
+pnpm dev                      # Fastify on :8080, one cycle every CRON_INTERVAL_SECONDS
+pnpm check                    # typecheck + tests
 ```
 
-Set `NEXT_PUBLIC_INDEXER_URL` (default `http://localhost:8080`) for the frontend. Env vars: see `indexer/.env.example`.
+Set `NEXT_PUBLIC_INDEXER_URL` for the frontend (testnet default `http://localhost:8080`. Mainnet has no default). Env vars: see `indexer/.env.example`.
 
 ## Strategy engine (`cppi-engine/`)
 
-A FastAPI service that computes the target allocation. It holds no keys and moves no funds: the orchestrator sends the vault state, and the engine answers with percentages and a limit order price. The vault enforces its own rules onchain whatever the engine returns.
+A FastAPI service that computes the target allocation. It holds no keys and moves no funds: the keeper sends the vault state, and the engine answers with percentages and a limit order price. The vault enforces its own rules onchain whatever the engine returns.
 
-**CPPI with ratchet steps.** The risky exposure is `multiplier x cushion`, where the cushion is the value above the protected floor. Each gain of `profit_lockin x initial capital` raises the floor by one step, and the floor never comes down.
+**CPPI with ratchet steps.** The risky exposure is `multiplier x cushion`, where the cushion is the value above the floor. Each gain of `profit_lockin x initial capital` raises the floor by one step, and the floor never comes down.
 
 - `POST /strategy/stellar` - body: `price_risky`, `price_safe`, `nav`, `max_nav`, `risky_amount`, `safe_amount`, `initial_capital`. It returns the target percentages, the limit order price, and the values the caller must store (`newMaxNav`, `floorValue`, `ratchetSteps`).
 - The four risk parameters come only from the environment. The service refuses to start without them, so a deployment always states them.
+- With `ENGINE_AUTH_TOKEN` set (32 characters or more), each route except `/` and `/health` needs this bearer token. With `STELLAR_NETWORK=mainnet`, the engine does not start without it.
 
 ```sh
 cd cppi-engine
@@ -192,7 +450,7 @@ poetry run pytest
 poetry run uvicorn main:app
 ```
 
-**Backtest (`cppi-engine/backtest/`).** `fetch_prices.py` downloads XLM candles from Binance for a fixed period, and `run_backtest.py` runs the strategy at each of the 24 rebalance hours over a parameter grid, for a safe leg at 0% and at 6%. It writes a PDF per case, a CSV of every parameter set, and a JSON summary under `backtest/results/`. The tests check that the vectorized backtest gives the same result as the engine that ships.
+**Backtest (`cppi-engine/backtest/`).** `fetch_prices.py` downloads XLM/USDT 15-minute candles from Binance (default period 2023-09-01 to 2026-09-01), and `run_backtest.py` runs the strategy at each of the 24 rebalance hours over a parameter grid, for a safe leg at 0% and at 6%. It writes a PDF per case, a CSV of every parameter set, and a JSON summary under `backtest/results/`. The tests check that the vectorized backtest gives the same result as the engine that ships.
 
 ```sh
 poetry install --with backtest
@@ -201,26 +459,46 @@ poetry run python backtest/run_backtest.py
 
 ## Safeguard checks (`safeguard-checks/`)
 
-Scripts that call the deployed vault with one broken input at a time and check that it rejects the call with the expected error code.
+Scripts that check the onchain safeguards on a deployed vault. Each case has one expected result:
 
-- `run_checks.sh` - runs against the product vault. It only simulates, so it changes nothing.
-- `run_scenarios.sh` - runs against a separate test vault and covers every guardrail, plus the emergency pause and one accepted swap. It restores the vault at the end.
+- A refusal is a simulation that must fail with its exact error code.
+- An accepted call is a transaction that the network must report as `SUCCESS`.
+- A refusal for a missing right must fail on the signature of the caller, and the simulation of the same call must pass with the signature of the right role.
 
-Each script writes a JSON report with the case, the expected code, and the code that the network returned.
+Any other result is a fail, also a network fault and a read that gives no value. Each script writes a JSON report, and its exit code is not 0 when a case fails.
 
-Two contracts exist only for these checks, on testnet: `contracts/test-router` pays a price that the test chooses, and `contracts/test-oracle` returns a quote with a chosen age and history. **Neither is a DEX or a price source**, and no product vault allowlists them. They exist because the slippage cap, the floor check, and the oracle breaker cannot be exercised onchain without a counterparty that pays a bad price and a feed that can be made stale.
+| Script | Vault | Cases | Report of the testnet run on 2026-12-09 |
+|---|---|---|---|
+| `run_checks.sh` | Any v4 vault. It sends nothing and needs no key of a role | Operator, nonce, deadline, allowlists, trade size, guardian right, deposit cap, and the admin rights on `upgrade`, `lock_code`, `set_config`, `set_deposit_cap`, `propose_admin`, `set_operator` | `report_live.json`: 16 pass, 0 fail |
+| `run_scenarios.sh` | A test vault with `test-oracle` and `test-router` | Minimum output, oracle cap, cooldown, config limits, two-step admin, entry fee, deposit cap, pause, `redeem_in_kind`, deviation on each leg, missing history, stale quote, floor, stop, latch, restart delay, ratchet, upgrade, code lock | `report_testvault.json`: 106 pass, 0 fail |
+| `run_aquarius.sh` | A vault with the Aquarius adapter | One real trade in each direction: the balances, the event, the pool reserves, the adapter balance, and the resources of the call next to the network limits | `report_aquarius.json`: 22 pass, 0 fail |
+| `run_soroswap.sh` | A vault with the Soroswap adapter | One trade that the oracle cap must refuse, and one real trade in each direction | `report_soroswap.json`: 21 pass, 0 fail |
+| `run_stress.sh` | A test vault with `test-oracle` and `test-router`, the keeper of `indexer/` and the strategy engine | A staged market with the real keeper: a fall of 30%, a deviating quote, a pause with a crash under the floor, a stale quote, and the sale of all the XLM after the stop | `report_stress.json`: 27 pass, 0 fail |
+
+`stellar_calls.sh` holds the shared functions of the scripts. Each script lists its variables at its top. Example:
+
+```sh
+export NETWORK=testnet RPC_URL=https://soroban-testnet.stellar.org
+VAULT=<vault id> OUTSIDER_ID=<identity with no role> \
+  OTHER_TOKEN=<token not in the allowlist> OTHER_ROUTER=<contract not in the allowlist> \
+  safeguard-checks/run_checks.sh
+```
+
+`run_scenarios.sh` changes the config, the roles, the pause state and the code lock of its vault. It refuses to run unless the oracle of the vault is `TEST_ORACLE`, `TEST_ROUTER` is an allowed router, and `SAFE` is the safe asset.
+
+`run_stress.sh` changes the config, the quotes, the pause state and the epoch of its vault, under the same three conditions. Each keeper cycle is one run of `indexer/src/scripts/keeper-once.ts`, which signs and sends its own transactions. The script needs a migrated database of the indexer, and it deletes the keeper state row of its vault in that database. At its end, also after an error, it puts back the stored config, the quotes and the pause state.
 
 ## Tech stack
 
 | Layer     | Technology                                |
 | --------- | ----------------------------------------- |
 | Framework | Next.js 15                                |
-| Language  | TypeScript / Rust                         |
-| Wallet    | Stellar Wallets Kit (beta)                |
+| Language  | TypeScript / Rust / Python                |
+| Wallet    | Stellar Wallets Kit                       |
 | Styling   | Tailwind CSS 3                            |
 | State     | Zustand 5 + Immer                         |
 | UI        | Radix UI                                  |
-| Contract  | Soroban SDK 28.0 + OZ Pausable           |
+| Contract  | Soroban SDK 28.0.0 + OZ Pausable          |
 | Strategy  | Python 3.13 + FastAPI (CPPI engine)       |
 | Indexer   | Fastify + Prisma + Postgres + node-cron   |
-| Standards | SEP-41 (token), SEP-56 (vault), SEP-40 (oracle) |
+| Standards | SEP-41 (token), SEP-56 (vault interface, with the listed differences), SEP-40 (oracle), SEP-53 (signed messages) |
