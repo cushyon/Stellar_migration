@@ -26,12 +26,21 @@ use soroban_sdk::{
     Symbol, Vec,
 };
 
+#[cfg(test)]
+mod test;
+#[cfg(test)]
+mod test_soroswap;
+
 const ROUTER: Symbol = symbol_short!("ROUTER");
 /// Seconds added to the ledger time for the router deadline. The swap happens in
 /// this same transaction, so the value only has to be in the future.
 const DEADLINE_WINDOW: u64 = 60;
 /// Instance TTL threshold and target, in ledgers.
-const INSTANCE_TTL_LEDGERS: u32 = 100_000;
+// PARAM: risk parameter, set per deployment
+const INSTANCE_TTL_THRESHOLD: u32 = 518_400;
+// PARAM: risk parameter, set per deployment
+const INSTANCE_TTL_TARGET: u32 = 3_110_400;
+const _: () = assert!(INSTANCE_TTL_THRESHOLD < INSTANCE_TTL_TARGET);
 
 /// The part of the Soroswap router that the adapter calls.
 #[allow(dead_code)]
@@ -68,7 +77,7 @@ impl SoroswapAdapter {
         e.storage().instance().set(&ROUTER, &router);
         e.storage()
             .instance()
-            .extend_ttl(INSTANCE_TTL_LEDGERS, INSTANCE_TTL_LEDGERS);
+            .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_TARGET);
     }
 
     pub fn router(e: Env) -> Address {
@@ -81,13 +90,18 @@ impl SoroswapAdapter {
         // Each trade keeps the instance live, because no setter extends it now.
         e.storage()
             .instance()
-            .extend_ttl(INSTANCE_TTL_LEDGERS, INSTANCE_TTL_LEDGERS);
+            .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL_TARGET);
         let router: Address = e.storage().instance().get(&ROUTER).unwrap();
         let me = e.current_contract_address();
 
         let router_client = SoroswapRouterClient::new(&e, &router);
         let factory = router_client.get_factory();
         let pair = SoroswapFactoryClient::new(&e, &factory).get_pair(&token_in, &token_out);
+
+        let input = token::Client::new(&e, &token_in);
+        let output = token::Client::new(&e, &token_out);
+        let input_before = input.balance(&me);
+        let output_before = output.balance(&me);
 
         // Allow the router to move exactly this input into exactly this pair.
         e.authorize_as_current_contract(vec![
@@ -104,9 +118,9 @@ impl SoroswapAdapter {
 
         let mut path = Vec::new(&e);
         path.push_back(token_in);
-        path.push_back(token_out.clone());
+        path.push_back(token_out);
 
-        let amounts = router_client.swap_exact_tokens_for_tokens(
+        router_client.swap_exact_tokens_for_tokens(
             &amount_in,
             &0,
             &path,
@@ -114,36 +128,19 @@ impl SoroswapAdapter {
             &(e.ledger().timestamp() + DEADLINE_WINDOW),
         );
 
-        // The last element is what the route delivered.
-        let amount_out = amounts.last().unwrap_or(0);
-        token::Client::new(&e, &token_out).transfer(&me, &to, &amount_out);
-        amount_out
-    }
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-    use soroban_sdk::testutils::Address as _;
-
-    #[test]
-    fn router_cannot_change_after_deployment() {
-        // No auth mock: the test does not sign for any address.
-        let e = Env::default();
-        let real_router = Address::generate(&e);
-        let fake_router = Address::generate(&e);
-        let adapter = e.register(SoroswapAdapter, SoroswapAdapterArgs::__constructor(&real_router));
-        let client = SoroswapAdapterClient::new(&e, &adapter);
-        assert_eq!(client.router(), real_router);
-
-        for name in ["set_router", "__constructor"] {
-            let result = e.try_invoke_contract::<(), soroban_sdk::Error>(
-                &adapter,
-                &Symbol::new(&e, name),
-                (fake_router.clone(),).into_val(&e),
-            );
-            assert!(result.is_err(), "{name} must not be callable");
+        // Forward what arrived, not what the router reported.
+        let amount_out = output.balance(&me) - output_before;
+        if amount_out > 0 {
+            output.transfer(&me, &to, &amount_out);
         }
-        assert_eq!(client.router(), real_router);
+
+        // Send back the input that the pair did not keep.
+        let kept_by_pair = input_before - input.balance(&me);
+        let unspent = amount_in - kept_by_pair;
+        if unspent > 0 {
+            input.transfer(&me, &to, &unspent);
+        }
+
+        amount_out
     }
 }
