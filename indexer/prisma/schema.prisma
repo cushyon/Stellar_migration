@@ -288,6 +288,22 @@ model ReferralPayout {
   @@map("referral_payout")
 }
 
+/// One row for each insert and each update of a reward row or a payout batch row.
+/// Database triggers write it (migration referral_rows_append_only). No code changes it.
+model ReferralRowLog {
+  id         BigInt   @id @default(autoincrement())
+  subject    String // reward | payout
+  rowId      Int      @map("row_id")
+  fromStatus String?  @map("from_status")
+  toStatus   String   @map("to_status")
+  payoutId   Int?     @map("payout_id")
+  txHash     String?  @map("tx_hash")
+  at         DateTime @default(now())
+
+  @@index([subject, rowId])
+  @@map("referral_row_log")
+}
+
 /// Last result of each step of the cycle. The row `cycle` is the heartbeat:
 /// its `last_ok_at` is the end of the last cycle.
 model CycleStep {

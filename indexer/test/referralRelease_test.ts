@@ -9,6 +9,7 @@ import { persist, type IngestContext } from "../src/ingest.js";
 import { releaseReviewRewards } from "../src/referralRewards.js";
 import { claimReferral } from "../src/referral.js";
 import { legacyClaimMessage } from "../src/referralMessage.js";
+import { deleteReferralRows, withoutReferralRowRules } from "./referralRowsSetup.js";
 
 // Set TEST_DATABASE_URL to a database for tests only, with the migrations applied.
 const url = process.env.TEST_DATABASE_URL;
@@ -80,7 +81,7 @@ describe("reward inputs and the release of review rewards, with a database", { s
 
   after(async () => {
     for (const vault of vaults) {
-      await db.referralReward.deleteMany({ where: { vault } });
+      await deleteReferralRows(db, vault);
       await db.referral.deleteMany({ where: { vault } });
       await db.userPosition.deleteMany({ where: { vault } });
       await db.stellarEvent.deleteMany({ where: { contractId: vault } });
@@ -155,14 +156,17 @@ describe("reward inputs and the release of review rewards, with a database", { s
 
   test("an older review reward with a snapshot supply keeps its reason text, and a reward with no stored inputs stays in review", async () => {
     const snap = await rewardWhile("gap");
-    await db.referralReward.update({ where: { id: snap.reward.id }, data: { supplyLedger: 4242 } });
+    // A row from before the rule that uses the positions at the fee event. The database rules refuse this change of an input.
+    await withoutReferralRowRules(db, (tx) => tx.referralReward.update({ where: { id: snap.reward.id }, data: { supplyLedger: 4242 } }));
     await db.ingestGap.updateMany({ where: { contractId: snap.vault }, data: { resolvedAt: new Date(), resolution: "checked" } });
     assert.equal((await releaseReviewRewards(db, snap.vault)).length, 1);
     const released = await db.referralReward.findUniqueOrThrow({ where: { id: snap.reward.id } });
     assert.match(released.releaseReason ?? "", /onchain total_supply of the snapshot at ledger 4242\./);
 
     const old = await rewardWhile("gap");
-    await db.referralReward.update({ where: { id: old.reward.id }, data: { refereeShares: null, supply: null, createdAt: null } });
+    await withoutReferralRowRules(db, (tx) =>
+      tx.referralReward.update({ where: { id: old.reward.id }, data: { refereeShares: null, supply: null, createdAt: null } })
+    );
     await db.ingestGap.updateMany({ where: { contractId: old.vault }, data: { resolvedAt: new Date(), resolution: "checked" } });
     assert.deepEqual(await releaseReviewRewards(db, old.vault), []);
   });

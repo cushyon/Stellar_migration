@@ -20,6 +20,7 @@ import {
   type PayoutSender,
 } from "../src/referralPayout.js";
 import { referralLog } from "../src/referral.js";
+import { deleteReferralRows, withoutReferralRowRules } from "./referralRowsSetup.js";
 import { runProof, type ChainTx, type ReferralLog } from "../src/referralProof.js";
 
 const hash = () => randomBytes(32).toString("hex");
@@ -156,8 +157,7 @@ describe("payout runs, with a database", { skip: url ? false : "TEST_DATABASE_UR
 
   after(async () => {
     for (const vault of vaults) {
-      await db.referralReward.deleteMany({ where: { vault } });
-      await db.referralPayout.deleteMany({ where: { vault } });
+      await deleteReferralRows(db, vault);
       await db.referral.deleteMany({ where: { vault } });
       await db.userPosition.deleteMany({ where: { vault } });
       await db.ingestGap.deleteMany({ where: { contractId: vault } });
@@ -320,11 +320,11 @@ describe("payout runs, with a database", { skip: url ? false : "TEST_DATABASE_UR
     assert.match((await planPayouts(db, w.chain, { vault, minHoldingSeconds: undefined }, START)).blocked ?? "", /is not proven/);
 
     // With no reward to pay, the run reads no supply and is not blocked.
-    await db.referralReward.updateMany({ where: { vault }, data: { status: "paid" } });
+    await withoutReferralRowRules(db, (tx) => tx.referralReward.updateMany({ where: { vault }, data: { status: "paid" } }));
     assert.equal((await planPayouts(db, w.chain, { vault, minHoldingSeconds: undefined }, START)).blocked, null);
 
     // The sum is the supply again: the run pays.
-    await db.referralReward.updateMany({ where: { vault }, data: { status: "pending" } });
+    await withoutReferralRowRules(db, (tx) => tx.referralReward.updateMany({ where: { vault }, data: { status: "pending" } }));
     w.supply.value = 3000n;
     const paid = await runPayouts(db, w.chain, w.sender, { vault, minHoldingSeconds: undefined }, { send: true, ...w.options }, log);
     assert.deepEqual([paid.status, paid.paid], ["done", 2]);

@@ -7,6 +7,7 @@ import { Address, Keypair, StrKey, nativeToScVal, xdr } from "@stellar/stellar-s
 import { decodeEvent, type DecodedEvent } from "../src/decode.js";
 import { persist, type IngestContext } from "../src/ingest.js";
 import { positionsTrusted, publicRewardStatus } from "../src/referralRewards.js";
+import { deleteReferralRows } from "./referralRowsSetup.js";
 
 const sym = (name: string) => xdr.ScVal.scvSymbol(name);
 const addr = (address: string) => new Address(address).toScVal();
@@ -66,7 +67,7 @@ describe("persist, with a database", { skip: url ? false : "TEST_DATABASE_URL ha
   };
 
   async function clean() {
-    await db.referralReward.deleteMany({ where: { vault: VAULT } });
+    await deleteReferralRows(db, VAULT);
     await db.referral.deleteMany({ where: { vault: VAULT } });
     await db.userPosition.deleteMany({ where: { vault: VAULT } });
     await db.stellarEvent.deleteMany({ where: { contractId: VAULT } });

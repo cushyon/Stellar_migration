@@ -7,6 +7,7 @@ import { Address, Keypair, StrKey, nativeToScVal, xdr } from "@stellar/stellar-s
 import { decodeEvent, type DecodedEvent } from "../src/decode.js";
 import { persist, type IngestContext } from "../src/ingest.js";
 import { claimMessage, legacyClaimMessage } from "../src/referralMessage.js";
+import { deleteReferralRows, withoutReferralRowRules } from "./referralRowsSetup.js";
 import {
   expectedReward,
   readClaimText,
@@ -258,8 +259,7 @@ describe("GET /vaults/:id/referral-log, with a database", { skip: url ? false : 
   }
 
   after(async () => {
-    await db.referralReward.deleteMany({ where: { vault } });
-    await db.referralPayout.deleteMany({ where: { vault } });
+    await deleteReferralRows(db, vault);
     await db.referral.deleteMany({ where: { vault } });
     await db.userPosition.deleteMany({ where: { vault } });
     await db.stellarEvent.deleteMany({ where: { contractId: vault } });
@@ -291,7 +291,8 @@ describe("GET /vaults/:id/referral-log, with a database", { skip: url ? false : 
     await db.vaultSnapshot.create({ data: { ...snapshot, ledger: fee.ledger - 1, totalShares: "147804697450" } });
     for (const ev of [deposit, other, transfer, fee]) assert.equal(await persist(ctx, ev, log), true);
     const paid = hash();
-    await db.referralReward.updateMany({ where: { vault }, data: { status: "paid", payoutTx: paid } });
+    // Rows that are paid with no payout batch, as the script before the batches wrote them.
+    await withoutReferralRowRules(db, (tx) => tx.referralReward.updateMany({ where: { vault }, data: { status: "paid", payoutTx: paid } }));
 
     const server = await app();
     const reply = await server.inject(`/vaults/${vault}/referral-log`);
@@ -319,16 +320,18 @@ describe("GET /vaults/:id/referral-log, with a database", { skip: url ? false : 
     assert.deepEqual(proof.rows.map((row) => row.verdict), ["ok", "ok"]);
     assert.equal(proof.passed, true);
 
-    // A reward row that the database changes no longer passes.
-    await db.referralReward.updateMany({ where: { vault }, data: { shares: "835023129" } });
+    // An amount that changes behind the database rules no longer passes.
+    await withoutReferralRowRules(db, (tx) => tx.referralReward.updateMany({ where: { vault }, data: { shares: "835023129" } }));
     const changed = JSON.parse((await server.inject(`/vaults/${vault}/referral-log`)).body) as ReferralLog;
     assert.equal((await runProof(changed, fakeChain(chain), { network: "testnet" })).passed, false);
 
     // A row from before the input columns: the route computes the inputs as bundle 11a did, and the check passes.
-    await db.referralReward.updateMany({
-      where: { vault },
-      data: { shares: "835023128", refereeShares: null, supply: null, supplyLedger: null, shareBps: null, createdAt: null },
-    });
+    await withoutReferralRowRules(db, (tx) =>
+      tx.referralReward.updateMany({
+        where: { vault },
+        data: { shares: "835023128", refereeShares: null, supply: null, supplyLedger: null, shareBps: null, createdAt: null },
+      })
+    );
     const before = JSON.parse((await server.inject(`/vaults/${vault}/referral-log`)).body) as ReferralLog;
     assert.deepEqual(before.rewards.map((r) => [r.inputs, r.refereeShares, r.supply, r.supplyLedger, r.shareBps]), [
       ["computed", "47000000000", "147804697450", fee.ledger - 1, null],
