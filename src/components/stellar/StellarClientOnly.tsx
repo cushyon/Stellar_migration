@@ -31,7 +31,7 @@ export default function StellarClientOnly({
         modules: defaultModules(),
       });
 
-      StellarWalletsKit.on(KitEventType.STATE_UPDATED, (event: any) => {
+      StellarWalletsKit.on(KitEventType.STATE_UPDATED, (event) => {
         const addr = event.payload.address ?? null;
         setStore((s) => {
           s.address = addr;

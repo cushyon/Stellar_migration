@@ -554,8 +554,6 @@ export default function StellarVaultPage(props: {
     );
   }
 
-  const symbol = vaultConfig.asset.symbol;
-
   return (
     <div>
       <h1 className="text-2xl font-bold">{vaultConfig.name}</h1>
