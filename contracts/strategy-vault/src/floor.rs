@@ -9,19 +9,21 @@
 //! A strategy trade must respect two rules after the swap:
 //! - a trade that **adds risk** (its `token_out` is not the safe asset) needs the
 //!   share value above the floor before the trade, and at or above it after;
-//! - a trade that **removes risk** (`token_out` is the safe asset) is always
-//!   allowed, so the vault can protect itself even after a gap under the floor.
+//! - a trade that **removes risk** (`token_out` is the safe asset) passes the
+//!   floor rule also under the floor and after the stop, so the vault can
+//!   protect itself after a gap. It still needs a live epoch, a fresh price and
+//!   the slippage checks.
 //!
 //! Once the share value is at or under the floor, the strategy has stopped: no
 //! trade may add risk again. Deposits close, and `redeem_in_kind` pays pro rata. A call
 //! that sees the stop on checked prices records it (the latch). The latch stays
-//! when the value recovers. Only a new epoch clears it, after `restart_delay`.
-//! The epoch ends when the last share is burned. `withdraw` and `redeem` are
-//! never touched by this module.
+//! when the value recovers. A new epoch clears it, after `restart_delay`. The
+//! burn of the last share ends the epoch and clears it too. `withdraw` and
+//! `redeem` are never touched by this module.
 //!
-//! Values are scaled by `PRICE_SCALE`. The safe asset is assumed to share the
-//! base decimals (XLM and USDC both use 7). PARAM: `floor_bps` and `lockin_bps`
-//! are risk parameters, set per deployment.
+//! Values are scaled by `PRICE_SCALE`. The config refuses a token whose decimals
+//! differ from those of the base asset (config_bounds.rs). PARAM: `floor_bps`
+//! and `lockin_bps` are risk parameters, set per deployment.
 
 use soroban_sdk::{contracttype, Env};
 

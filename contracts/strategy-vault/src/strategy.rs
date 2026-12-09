@@ -4,11 +4,10 @@ use crate::errors::VaultError;
 use crate::oracle::{Prices, Use};
 use crate::{events, floor, storage, vault};
 
-/// Generic DEX router surface the vault swaps through. For Tranche 1 this is a
-/// placeholder interface exercised by a mock in tests; real Soroswap/Phoenix
-/// adapters land in Tranche 2. The vault sends `amount_in` of `token_in` to the
-/// router, then calls `swap`, which delivers `token_out` to `to` and returns
-/// the amount delivered.
+/// The swap surface of an allowlisted adapter. The vault sends `amount_in` of
+/// `token_in` to the adapter, then calls `swap`, which delivers `token_out` to
+/// `to`. The vault ignores the returned amount and measures the change of its
+/// own balance.
 #[allow(dead_code)]
 #[contractclient(name = "RouterClient")]
 pub trait Router {
@@ -129,9 +128,10 @@ pub fn execute(
     // 11. Value floor. The share value, measured in the safe asset, must stay
     //     at or above the epoch floor after a trade that adds risk, and no trade
     //     may add risk once the strategy has stopped (value at or under the
-    //     floor). A trade into the safe asset is always allowed, and on checked
-    //     prices it records the stop when it sees the value at or under the
-    //     floor. The floor ratchets up on a new high and never comes down.
+    //     floor). A trade into the safe asset passes this rule also under the
+    //     floor and after the stop, and on checked prices it records the stop
+    //     when it sees the value at or under the floor. On checked prices the
+    //     floor ratchets up on a new high. It never comes down.
     let nav_after = vault::total_assets(e, &mut prices)?;
     let value_after = floor::share_value_from_nav(e, &mut prices, nav_after)?;
     floor::check_trade(

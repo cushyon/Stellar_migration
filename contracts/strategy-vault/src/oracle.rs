@@ -11,8 +11,8 @@
 //! computed manually. Confirm the contract id at deployment; it lives in
 //! `StrategyConfig.reflector_id`, never hardcoded.
 //!
-//! Design (Decision 4, YieldBlox-informed): Reflector is the *primary* price
-//! source. The vault NEVER accepts an executor-supplied price.
+//! Design: Reflector is the *primary* price source. The vault NEVER accepts an
+//! executor-supplied price.
 
 use soroban_sdk::{contractclient, contracttype, Address, Env, Map, Vec};
 
@@ -49,8 +49,8 @@ pub trait ReflectorOracle {
     fn prices(e: Env, asset: Asset, records: u32) -> Option<Vec<PriceData>>;
 }
 
-/// Records that the vault asks `prices` for. The newest one is the price under
-/// test, and the older ones make the reference.
+/// Argument of `prices`. The Reflector feed answers with the last price and
+/// this number of older records. The older ones make the reference.
 /// PARAM: risk parameter, set per deployment.
 const DEVIATION_RECORDS: u32 = 6;
 
@@ -77,7 +77,8 @@ pub enum Reference {
 /// What the caller does with a price. It decides which status is an error.
 #[derive(Clone, Copy)]
 pub enum Use {
-    /// Deposits, fees, a new epoch and trades that add risk.
+    /// Deposits, fees, a new epoch, `record_stop`, trades that add risk, and
+    /// their preview views.
     Strict,
     /// `withdraw`, `redeem` and `redeem_in_kind`.
     Exit,
@@ -134,8 +135,8 @@ impl Prices {
     /// The base itself is `PRICE_SCALE` (1.0), with no oracle call.
     ///
     /// Reflector quotes in USD, so the price is the cross-rate
-    /// `price_asset_usd / price_base_usd` (USD cancels). Assumes base and asset
-    /// share token decimals (true for the XLM/USDC SACs).
+    /// `price_asset_usd / price_base_usd` (USD cancels). The config makes sure
+    /// that each allowed token has the decimals of the base asset.
     ///
     /// A missing, future, stale or non-positive quote is an error for each
     /// caller: [`VaultError::PriceUnavailable`] or [`VaultError::OracleStale`].
