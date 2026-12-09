@@ -152,7 +152,7 @@ A trade that removes risk passes with a price that has no reference or is outsid
 
 For a price, the vault reads `lastprice` and `prices(asset, 6)` of the Reflector feed for the token and for the base asset, and divides the two USD prices. No price, a price of 0 or less, a quote dated in the future, or a token with no symbol is an error (42). A quote older than `staleness` is an error (40). Both apply to each caller. A price takes the worse status of its two legs.
 
-The deviation check compares the last price with a reference. The reference is the mean of the records that are older than the last price, have a price above 0, and are at most 3,600 s older. With fewer than 3 such records, the price has no reference. The price deviates when it is more than `deviation_bps` away from the reference.
+The deviation check compares the last price with a reference. The reference is the mean of the records that are older than the last price, have a price above 0, and are at most 3,600 s older. With fewer than 3 such records, the price has no reference. The Reflector feeds of testnet and mainnet answer `prices(asset, 6)` with the last price and 6 older records, 300 s apart (read on 2026-12-09), so the reference covers the 30 minutes before the last price. The price deviates when it is more than `deviation_bps` away from the reference.
 
 | Use | Calls | No reference | Deviation |
 |---|---|---|---|
@@ -296,7 +296,7 @@ The constructor and `set_config` refuse a config outside these limits (32). The 
 
 The deposit cap is not a config field. It is a constructor argument, and the admin changes it with `set_deposit_cap`. Both refuse a negative cap (32).
 
-The config values have no default in the code: each deployment sets its own. The limits of `config_bounds.rs`, the reference rule of `oracle.rs` (6 records, 3 records, 3,600 s) and the storage life values of `storage.rs` are constants of the code. A change of one of them needs a new build.
+The config values have no default in the code: each deployment sets its own. The limits of `config_bounds.rs`, the reference rule of `oracle.rs` (the argument 6 of `prices`, at least 3 records, at most 3,600 s) and the storage life values of `storage.rs` are constants of the code. A change of one of them needs a new build.
 
 ### Adapters
 
