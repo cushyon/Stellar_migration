@@ -1,8 +1,6 @@
 import type { ReactNode } from "react";
 
-// UIVaultCushion chart palette (its globals.css .dark):
-//   --positive-green / --negative-red = hsl(55 89% 51%)  → gold line.
-//   --chart-area-neutral               = hsl(0 0% 0%)     → area fill.
+// Gold line, black area fill.
 export const LINE_COLOR = "hsl(55, 89%, 51%)";
 export const AREA_COLOR = "hsl(0, 0%, 0%)";
 // Chart card surface (tailwind neutral-900) - dot ring + label halo.
