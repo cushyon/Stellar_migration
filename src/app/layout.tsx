@@ -4,7 +4,7 @@ import {
   networkConfigWarnings,
   stellarNetwork,
 } from "@/config/networkConfig";
-import { pageTitleText } from "@/content/customerText";
+import { pageDescriptionText, pageTitleText } from "@/content/customerText";
 import "./globals.css";
 
 const building = process.env.NEXT_PHASE === "phase-production-build";
@@ -27,7 +27,7 @@ if (building || process.env.NODE_ENV === "development") {
 
 export const metadata: Metadata = {
   title: stellarNetwork === "testnet" ? pageTitleText.testnet : pageTitleText.mainnet,
-  description: "Stellar vault dashboard",
+  description: pageDescriptionText,
 };
 
 export default function RootLayout({

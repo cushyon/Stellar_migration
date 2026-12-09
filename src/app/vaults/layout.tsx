@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import Image from "next/image";
-import { Toaster } from "react-hot-toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Footer } from "@/components/Footer";
 import { ConfigErrorScreen } from "@/components/ConfigErrorScreen";
@@ -65,14 +64,14 @@ export default function StellarLayout({
               </div>
             </div>
             <main className="flex-1 flex flex-col items-center">
-              <div className="w-full max-w-[1200px] p-4 flex flex-col gap-4">
+              {/* On a phone the outer container already gives the side padding. */}
+              <div className="w-full max-w-[1200px] px-0 py-4 sm:px-4 flex flex-col gap-4">
                 {children}
               </div>
             </main>
           </div>
         </div>
         <Footer />
-        <Toaster toastOptions={{ duration: 8000 }} />
       </TooltipProvider>
     </StellarWalletProvider>
   );
