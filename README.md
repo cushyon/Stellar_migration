@@ -13,7 +13,7 @@ Capital-protected strategy vaults on Stellar. This repo contains:
 The frontend connects to Stellar wallets and displays vault state. The smart contract lives on Soroban and handles all deposit/withdraw/strategy logic on-chain.
 
 - **Frontend**: Next.js 15 / React 19 / TypeScript / Tailwind CSS / Stellar Wallets Kit
-- **Contract**: Rust / Soroban SDK 26.1 / `wasm32v1-none` target
+- **Contract**: Rust / Soroban SDK 28.0 / `wasm32v1-none` target
 - **State management**: Zustand + Immer for wallet state
 - **UI primitives**: Radix UI (popover, tooltip, toggle)
 
@@ -50,7 +50,7 @@ contracts/
       errors.rs               → Error enum
       floor.rs                → Value floor: epoch, ratchet, stop rule
       test.rs                 → 91 tests
-    Cargo.toml                → Soroban SDK 26.1.0 + OZ Pausable
+    Cargo.toml                → Soroban SDK 28.0.0 + OZ Pausable
   test-router/                → Testnet-only adapter for the safeguard checks (not a DEX)
   test-oracle/                → Testnet-only mock SEP-40 feed for the safeguard checks
 
@@ -220,7 +220,7 @@ Two contracts exist only for these checks, on testnet: `contracts/test-router` p
 | Styling   | Tailwind CSS 3                            |
 | State     | Zustand 5 + Immer                         |
 | UI        | Radix UI                                  |
-| Contract  | Soroban SDK 26.1 + OZ Pausable           |
+| Contract  | Soroban SDK 28.0 + OZ Pausable           |
 | Strategy  | Python 3.13 + FastAPI (CPPI engine)       |
 | Indexer   | Fastify + Prisma + Postgres + node-cron   |
 | Standards | SEP-41 (token), SEP-56 (vault), SEP-40 (oracle) |

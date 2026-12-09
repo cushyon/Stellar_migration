@@ -1,4 +1,4 @@
-//! Onchain event emission via the `#[contractevent]` macro (soroban-sdk 26).
+//! Onchain event emission via the `#[contractevent]` macro (soroban-sdk 28).
 //!
 //! Schema is a frozen interface contract - the offchain indexer is built
 //! against the exact topics/data below. Any change here is an indexer change;
