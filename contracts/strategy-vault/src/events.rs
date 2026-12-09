@@ -12,7 +12,10 @@
 //! level. Internal helpers (`mint_shares`, `burn_shares`, `transfer_asset_*`)
 //! never emit, so a single deposit/withdraw/strategy never double-counts.
 
-use soroban_sdk::{contractevent, Address, Env};
+use soroban_sdk::{contractevent, Address, BytesN, Env, Symbol};
+
+use crate::floor::EpochState;
+use crate::storage::StrategyConfig;
 
 /// `deposit` - topics `[deposit, from, receiver]`, data `[assets, shares]`.
 /// Emitted by both `deposit` (assets-specified) and `mint` (shares-specified).
@@ -94,6 +97,68 @@ pub struct StrategyExecuted {
     pub amount_out: i128,
     pub nav_before: i128,
     pub nav_after: i128,
+}
+
+/// `config` - topics `[config, admin]`, data the full config. The constructor
+/// and `set_config` emit it.
+#[contractevent(topics = ["config"], data_format = "single-value")]
+pub struct ConfigSet {
+    #[topic]
+    pub admin: Address,
+    pub config: StrategyConfig,
+}
+
+/// `role_set` - topics `[role_set, role]`, data `[previous, new]`. `role` is
+/// `admin`, `operator`, `guardian` or `fee_recipient`. `previous` is void when
+/// the constructor sets the role.
+#[contractevent(data_format = "vec")]
+pub struct RoleSet {
+    #[topic]
+    pub role: Symbol,
+    pub previous: Option<Address>,
+    pub new: Address,
+}
+
+/// `admin_proposed` - topics `[admin_proposed, admin]`, data `[pending]`: the
+/// address that can accept the admin role, or void when the admin clears the
+/// proposal.
+#[contractevent(data_format = "vec")]
+pub struct AdminProposed {
+    #[topic]
+    pub admin: Address,
+    pub pending: Option<Address>,
+}
+
+/// `epoch` - topics `[epoch, kind]`, data `[value, initial, hwm, floor, stopped_at]`.
+/// `kind` is `start`, `stop` or `end`. The first four are share values in the
+/// safe asset, scaled by 10^14. `stopped_at` is the ledger time of the stop,
+/// or 0 when the epoch is not stopped.
+#[contractevent(topics = ["epoch"], data_format = "vec")]
+pub struct EpochChanged {
+    #[topic]
+    pub kind: Symbol,
+    pub value: i128,
+    pub initial: i128,
+    pub hwm: i128,
+    pub floor: i128,
+    pub stopped_at: u64,
+}
+
+/// `upgraded` - topics `[upgraded, admin]`, data `new_wasm_hash`: the hash of
+/// the code that runs from the next call.
+#[contractevent(data_format = "single-value")]
+pub struct Upgraded {
+    #[topic]
+    pub admin: Address,
+    pub new_wasm_hash: BytesN<32>,
+}
+
+/// `code_locked` - topics `[code_locked, admin]`, data `[]`. After it, the code
+/// of the vault cannot change.
+#[contractevent(data_format = "vec")]
+pub struct CodeLocked {
+    #[topic]
+    pub admin: Address,
 }
 
 // NOTE: there is intentionally no `circuit_broken` event. The oracle
@@ -185,6 +250,58 @@ pub fn strategy(
         amount_out,
         nav_before,
         nav_after,
+    }
+    .publish(e);
+}
+
+pub fn config(e: &Env, admin: &Address, config: &StrategyConfig) {
+    ConfigSet {
+        admin: admin.clone(),
+        config: config.clone(),
+    }
+    .publish(e);
+}
+
+pub fn role_set(e: &Env, role: &str, previous: Option<Address>, new: &Address) {
+    RoleSet {
+        role: Symbol::new(e, role),
+        previous,
+        new: new.clone(),
+    }
+    .publish(e);
+}
+
+pub fn admin_proposed(e: &Env, admin: &Address, pending: Option<Address>) {
+    AdminProposed {
+        admin: admin.clone(),
+        pending,
+    }
+    .publish(e);
+}
+
+pub fn epoch(e: &Env, kind: &str, value: i128, state: &EpochState, stopped_at: u64) {
+    EpochChanged {
+        kind: Symbol::new(e, kind),
+        value,
+        initial: state.initial,
+        hwm: state.hwm,
+        floor: state.floor,
+        stopped_at,
+    }
+    .publish(e);
+}
+
+pub fn upgraded(e: &Env, admin: &Address, new_wasm_hash: &BytesN<32>) {
+    Upgraded {
+        admin: admin.clone(),
+        new_wasm_hash: new_wasm_hash.clone(),
+    }
+    .publish(e);
+}
+
+pub fn code_locked(e: &Env, admin: &Address) {
+    CodeLocked {
+        admin: admin.clone(),
     }
     .publish(e);
 }

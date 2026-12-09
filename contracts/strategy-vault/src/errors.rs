@@ -29,6 +29,20 @@ pub enum VaultError {
     MathOverflow = 30,
     AlreadyInitialized = 31,
 
+    // Config (32-34)
+    /// A config value is outside its limit, or the token list is not valid.
+    InvalidConfig = 32,
+    /// `decimals_offset` and `restart_delay` cannot change after construction.
+    ImmutableConfig = 33,
+    /// A token that the vault still holds cannot leave `allowed_tokens`.
+    TokenStillHeld = 34,
+
+    // Admin (35-36)
+    /// `accept_admin` needs a proposal from the admin.
+    NoPendingAdmin = 35,
+    /// `lock_code` has run: the code of the vault cannot change again.
+    CodeLocked = 36,
+
     // Oracle / circuit breaker (40-43)
     OracleStale = 40,
     OracleDeviation = 41,
@@ -46,4 +60,6 @@ pub enum VaultError {
     EpochActive = 46,
     /// `redeem_in_kind` opens only after the stop rule. Before it, use `redeem`.
     StrategyNotStopped = 47,
+    /// The oracle has too few recent records to check a price against.
+    NoPriceHistory = 51,
 }

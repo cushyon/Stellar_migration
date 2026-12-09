@@ -1,7 +1,7 @@
 use soroban_sdk::{token, Address, Env, Vec};
 
 use crate::errors::VaultError;
-use crate::oracle::{self, PRICE_SCALE};
+use crate::oracle::{Prices, PRICE_SCALE};
 use crate::storage;
 
 /// Virtual offset for the SHARE-SUPPLY term: `10^decimals_offset` (from
@@ -116,8 +116,8 @@ pub fn shares_to_assets_round_up(
 /// holds risky legs and the oracle is unavailable/stale/deviating, NAV cannot
 /// be computed and the call reverts - a documented limitation (Decision 7 /
 /// architecture caveat: no continuous guarantee under keeper downtime or
-/// market gaps).
-pub fn total_assets(e: &Env) -> Result<i128, VaultError> {
+/// market gaps). `prices` carries the use of the call and keeps each price.
+pub fn total_assets(e: &Env, prices: &mut Prices) -> Result<i128, VaultError> {
     let base = storage::get_asset(e);
     let contract = e.current_contract_address();
     let mut nav = token::Client::new(e, &base).balance(&contract);
@@ -129,9 +129,7 @@ pub fn total_assets(e: &Env) -> Result<i128, VaultError> {
         }
         let bal = token::Client::new(e, &token_addr).balance(&contract);
         if bal > 0 {
-            // The vault never accepts an executor-supplied price; reverts on a
-            // stale/deviating/unavailable oracle.
-            let price = oracle::get_safe_price(e, &token_addr)?;
+            let price = prices.price(e, &token_addr)?;
             let value = bal.checked_mul(price).ok_or(VaultError::MathOverflow)? / PRICE_SCALE;
             nav = nav.checked_add(value).ok_or(VaultError::MathOverflow)?;
         }

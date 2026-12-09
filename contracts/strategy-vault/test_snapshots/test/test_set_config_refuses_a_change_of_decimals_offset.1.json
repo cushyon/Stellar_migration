@@ -49,150 +49,7 @@
       ]
     ],
     [],
-    [
-      [
-        "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
-        {
-          "function": {
-            "contract_fn": {
-              "contract_address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4",
-              "function_name": "set_config",
-              "args": [
-                {
-                  "map": [
-                    {
-                      "key": {
-                        "symbol": "allowed_routers"
-                      },
-                      "val": {
-                        "vec": []
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "allowed_tokens"
-                      },
-                      "val": {
-                        "vec": [
-                          {
-                            "address": "CCABDO7UZXYE4W6GVSEGSNNZTKSLFQGKXXQTH6OX7M7GKZ4Z6CUJNGZN"
-                          }
-                        ]
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "asset_symbols"
-                      },
-                      "val": {
-                        "map": []
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "cooldown_period"
-                      },
-                      "val": {
-                        "u64": "60"
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "decimals_offset"
-                      },
-                      "val": {
-                        "u32": 39
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "deviation_bps"
-                      },
-                      "val": {
-                        "u32": 500
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "floor_bps"
-                      },
-                      "val": {
-                        "u32": 6000
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "lockin_bps"
-                      },
-                      "val": {
-                        "u32": 1900
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "max_slippage_bps"
-                      },
-                      "val": {
-                        "u32": 100
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "max_trade_size"
-                      },
-                      "val": {
-                        "i128": "10000000000000"
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "mgmt_fee_bps"
-                      },
-                      "val": {
-                        "u32": 0
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "perf_fee_bps"
-                      },
-                      "val": {
-                        "u32": 0
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "reflector_id"
-                      },
-                      "val": {
-                        "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "safe_asset"
-                      },
-                      "val": {
-                        "address": "CCABDO7UZXYE4W6GVSEGSNNZTKSLFQGKXXQTH6OX7M7GKZ4Z6CUJNGZN"
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "staleness"
-                      },
-                      "val": {
-                        "u64": "3600"
-                      }
-                    }
-                  ]
-                }
-              ]
-            }
-          },
-          "sub_invocations": []
-        }
-      ]
-    ],
+    [],
     [],
     [],
     []
@@ -238,26 +95,6 @@
               "key": {
                 "ledger_key_nonce": {
                   "nonce": "801925984706572462"
-                }
-              },
-              "durability": "temporary",
-              "val": "void"
-            }
-          },
-          "ext": "v0"
-        },
-        "live_until": 6311999
-      },
-      {
-        "entry": {
-          "last_modified_ledger_seq": 0,
-          "data": {
-            "contract_data": {
-              "ext": "v0",
-              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
-              "key": {
-                "ledger_key_nonce": {
-                  "nonce": "1033654523790656264"
                 }
               },
               "durability": "temporary",
@@ -362,7 +199,16 @@
                               "symbol": "asset_symbols"
                             },
                             "val": {
-                              "map": []
+                              "map": [
+                                {
+                                  "key": {
+                                    "address": "CCABDO7UZXYE4W6GVSEGSNNZTKSLFQGKXXQTH6OX7M7GKZ4Z6CUJNGZN"
+                                  },
+                                  "val": {
+                                    "symbol": "XLM"
+                                  }
+                                }
+                              ]
                             }
                           },
                           {
@@ -378,7 +224,7 @@
                               "symbol": "decimals_offset"
                             },
                             "val": {
-                              "u32": 39
+                              "u32": 3
                             }
                           },
                           {
@@ -387,6 +233,14 @@
                             },
                             "val": {
                               "u32": 500
+                            }
+                          },
+                          {
+                            "key": {
+                              "symbol": "entry_fee_bps"
+                            },
+                            "val": {
+                              "u32": 0
                             }
                           },
                           {
@@ -447,6 +301,14 @@
                           },
                           {
                             "key": {
+                              "symbol": "restart_delay"
+                            },
+                            "val": {
+                              "u64": "0"
+                            }
+                          },
+                          {
+                            "key": {
                               "symbol": "safe_asset"
                             },
                             "val": {
@@ -473,7 +335,7 @@
                         ]
                       },
                       "val": {
-                        "u32": 7
+                        "u32": 10
                       }
                     },
                     {

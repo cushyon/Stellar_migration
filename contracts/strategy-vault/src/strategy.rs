@@ -1,7 +1,8 @@
 use soroban_sdk::{contractclient, token, Address, Env, Vec};
 
 use crate::errors::VaultError;
-use crate::{events, floor, oracle, storage, vault};
+use crate::oracle::{Prices, Use};
+use crate::{events, floor, storage, vault};
 
 /// Generic DEX router surface the vault swaps through. For Tranche 1 this is a
 /// placeholder interface exercised by a mock in tests; real Soroswap/Phoenix
@@ -78,10 +79,16 @@ pub fn execute(
     }
 
     let contract = e.current_contract_address();
-    // NAV is oracle-valued; reverts here if the oracle is stale/deviating, so a
-    // bad price can never be used to clear the floor check below.
-    let nav_before = vault::total_assets(e)?;
-    let value_before = floor::share_value_from_nav(e, nav_before)?;
+    // A trade into the safe asset removes risk. It passes a price that has no
+    // reference or is outside its limit, so the vault can still sell in a fast
+    // fall. A trade that adds risk needs a checked price.
+    let adds_risk = token_out != config.safe_asset;
+    let policy = if adds_risk { Use::Strict } else { Use::DeRisk };
+    let mut prices = Prices::new(e, policy);
+    // NAV is oracle-valued; reverts here if the oracle is stale, so a bad price
+    // can never be used to clear the floor check below.
+    let nav_before = vault::total_assets(e, &mut prices)?;
+    let value_before = floor::share_value_from_nav(e, &mut prices, nav_before)?;
 
     // 8. Swap through the router and measure realized output.
     let balance_out_before = token::Client::new(e, &token_out).balance(&contract);
@@ -100,13 +107,13 @@ pub fn execute(
     //     loosen (a colluding `min_amount_out` of 1 changes nothing here).
     //     expected_out = amount_in * price_in / price_out (both oracle-valued
     //     in base units, PRICE_SCALE cancels).
-    let price_in = oracle::get_safe_price(e, &token_in)?;
-    let price_out = oracle::get_safe_price(e, &token_out)?;
+    let price_in = prices.price(e, &token_in)?;
+    let price_out = prices.price(e, &token_out)?;
     let expected_out = amount_in
         .checked_mul(price_in)
         .ok_or(VaultError::MathOverflow)?
         / price_out;
-    let cap_bps = config.max_slippage_bps.min(10_000) as i128;
+    let cap_bps = config.max_slippage_bps as i128;
     let min_allowed = expected_out
         .checked_mul(10_000 - cap_bps)
         .ok_or(VaultError::MathOverflow)?
@@ -120,10 +127,15 @@ pub fn execute(
     //     may add risk once the strategy has stopped (value at or under the
     //     floor). A trade into the safe asset is always allowed. The floor
     //     ratchets up on a new high and never comes down.
-    let nav_after = vault::total_assets(e)?;
-    let value_after = floor::share_value_from_nav(e, nav_after)?;
-    let adds_risk = token_out != config.safe_asset;
-    floor::check_trade(e, adds_risk, value_before, value_after)?;
+    let nav_after = vault::total_assets(e, &mut prices)?;
+    let value_after = floor::share_value_from_nav(e, &mut prices, nav_after)?;
+    floor::check_trade(
+        e,
+        adds_risk,
+        prices.all_checked(),
+        value_before,
+        value_after,
+    )?;
 
     // 12. Commit.
     storage::set_last_trade_time(e, now);

@@ -84,7 +84,16 @@
                         "symbol": "asset_symbols"
                       },
                       "val": {
-                        "map": []
+                        "map": [
+                          {
+                            "key": {
+                              "address": "CCABDO7UZXYE4W6GVSEGSNNZTKSLFQGKXXQTH6OX7M7GKZ4Z6CUJNGZN"
+                            },
+                            "val": {
+                              "symbol": "XLM"
+                            }
+                          }
+                        ]
                       }
                     },
                     {
@@ -109,6 +118,14 @@
                       },
                       "val": {
                         "u32": 500
+                      }
+                    },
+                    {
+                      "key": {
+                        "symbol": "entry_fee_bps"
+                      },
+                      "val": {
+                        "u32": 0
                       }
                     },
                     {
@@ -165,6 +182,14 @@
                       },
                       "val": {
                         "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOLZM"
+                      }
+                    },
+                    {
+                      "key": {
+                        "symbol": "restart_delay"
+                      },
+                      "val": {
+                        "u64": "0"
                       }
                     },
                     {
@@ -520,7 +545,16 @@
                               "symbol": "asset_symbols"
                             },
                             "val": {
-                              "map": []
+                              "map": [
+                                {
+                                  "key": {
+                                    "address": "CCABDO7UZXYE4W6GVSEGSNNZTKSLFQGKXXQTH6OX7M7GKZ4Z6CUJNGZN"
+                                  },
+                                  "val": {
+                                    "symbol": "XLM"
+                                  }
+                                }
+                              ]
                             }
                           },
                           {
@@ -545,6 +579,14 @@
                             },
                             "val": {
                               "u32": 500
+                            }
+                          },
+                          {
+                            "key": {
+                              "symbol": "entry_fee_bps"
+                            },
+                            "val": {
+                              "u32": 0
                             }
                           },
                           {
@@ -605,6 +647,14 @@
                           },
                           {
                             "key": {
+                              "symbol": "restart_delay"
+                            },
+                            "val": {
+                              "u64": "0"
+                            }
+                          },
+                          {
+                            "key": {
                               "symbol": "safe_asset"
                             },
                             "val": {
@@ -631,7 +681,7 @@
                         ]
                       },
                       "val": {
-                        "u32": 7
+                        "u32": 10
                       }
                     },
                     {

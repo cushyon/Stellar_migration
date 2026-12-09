@@ -178,6 +178,7 @@
       ]
     ],
     [],
+    [],
     [
       [
         "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4",
@@ -200,10 +201,10 @@
                   "address": "CDLDVFKHEZ2RVB3NG4UQA4VPD3TSHV6XMHXMHP2BSGCJ2IIWVTOHGDSG"
                 },
                 {
-                  "i128": "5000000000"
+                  "i128": "2012000000"
                 },
                 {
-                  "i128": "2500000000"
+                  "i128": "1006000000"
                 },
                 {
                   "u64": "0"
@@ -222,166 +223,47 @@
       ]
     ],
     [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
     [
       [
-        "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+        "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4",
         {
           "function": {
             "contract_fn": {
               "contract_address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARQG5",
-              "function_name": "set_config",
+              "function_name": "execute_strategy",
               "args": [
                 {
-                  "map": [
-                    {
-                      "key": {
-                        "symbol": "allowed_routers"
-                      },
-                      "val": {
-                        "vec": [
-                          {
-                            "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOLZM"
-                          }
-                        ]
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "allowed_tokens"
-                      },
-                      "val": {
-                        "vec": [
-                          {
-                            "address": "CCABDO7UZXYE4W6GVSEGSNNZTKSLFQGKXXQTH6OX7M7GKZ4Z6CUJNGZN"
-                          },
-                          {
-                            "address": "CDLDVFKHEZ2RVB3NG4UQA4VPD3TSHV6XMHXMHP2BSGCJ2IIWVTOHGDSG"
-                          }
-                        ]
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "asset_symbols"
-                      },
-                      "val": {
-                        "map": [
-                          {
-                            "key": {
-                              "address": "CCABDO7UZXYE4W6GVSEGSNNZTKSLFQGKXXQTH6OX7M7GKZ4Z6CUJNGZN"
-                            },
-                            "val": {
-                              "symbol": "XLM"
-                            }
-                          },
-                          {
-                            "key": {
-                              "address": "CDLDVFKHEZ2RVB3NG4UQA4VPD3TSHV6XMHXMHP2BSGCJ2IIWVTOHGDSG"
-                            },
-                            "val": {
-                              "symbol": "RSK"
-                            }
-                          }
-                        ]
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "cooldown_period"
-                      },
-                      "val": {
-                        "u64": "60"
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "decimals_offset"
-                      },
-                      "val": {
-                        "u32": 3
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "deviation_bps"
-                      },
-                      "val": {
-                        "u32": 500
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "floor_bps"
-                      },
-                      "val": {
-                        "u32": 6000
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "lockin_bps"
-                      },
-                      "val": {
-                        "u32": 1900
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "max_slippage_bps"
-                      },
-                      "val": {
-                        "u32": 9000
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "max_trade_size"
-                      },
-                      "val": {
-                        "i128": "10000000000000"
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "mgmt_fee_bps"
-                      },
-                      "val": {
-                        "u32": 0
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "perf_fee_bps"
-                      },
-                      "val": {
-                        "u32": 0
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "reflector_id"
-                      },
-                      "val": {
-                        "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4"
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "safe_asset"
-                      },
-                      "val": {
-                        "address": "CDLDVFKHEZ2RVB3NG4UQA4VPD3TSHV6XMHXMHP2BSGCJ2IIWVTOHGDSG"
-                      }
-                    },
-                    {
-                      "key": {
-                        "symbol": "staleness"
-                      },
-                      "val": {
-                        "u64": "3600"
-                      }
-                    }
-                  ]
+                  "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4"
+                },
+                {
+                  "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOLZM"
+                },
+                {
+                  "address": "CDLDVFKHEZ2RVB3NG4UQA4VPD3TSHV6XMHXMHP2BSGCJ2IIWVTOHGDSG"
+                },
+                {
+                  "address": "CCABDO7UZXYE4W6GVSEGSNNZTKSLFQGKXXQTH6OX7M7GKZ4Z6CUJNGZN"
+                },
+                {
+                  "i128": "1000000000"
+                },
+                {
+                  "i128": "1"
+                },
+                {
+                  "u64": "1"
+                },
+                {
+                  "u64": "200000"
+                },
+                {
+                  "vec": []
                 }
               ]
             }
@@ -389,10 +271,7 @@
           "sub_invocations": []
         }
       ]
-    ],
-    [],
-    [],
-    []
+    ]
   ],
   "ledger": {
     "protocol_version": 28,
@@ -572,10 +451,10 @@
           "data": {
             "contract_data": {
               "ext": "v0",
-              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4",
               "key": {
                 "ledger_key_nonce": {
-                  "nonce": "5806905060045992000"
+                  "nonce": "1194852393571756375"
                 }
               },
               "durability": "temporary",
@@ -754,7 +633,7 @@
                         "symbol": "out"
                       },
                       "val": {
-                        "i128": "1000000000"
+                        "i128": "4000000000"
                       }
                     }
                   ]
@@ -920,6 +799,14 @@
                           },
                           {
                             "key": {
+                              "symbol": "entry_fee_bps"
+                            },
+                            "val": {
+                              "u32": 0
+                            }
+                          },
+                          {
+                            "key": {
                               "symbol": "floor_bps"
                             },
                             "val": {
@@ -939,7 +826,7 @@
                               "symbol": "max_slippage_bps"
                             },
                             "val": {
-                              "u32": 9000
+                              "u32": 100
                             }
                           },
                           {
@@ -976,6 +863,14 @@
                           },
                           {
                             "key": {
+                              "symbol": "restart_delay"
+                            },
+                            "val": {
+                              "u64": "0"
+                            }
+                          },
+                          {
+                            "key": {
                               "symbol": "safe_asset"
                             },
                             "val": {
@@ -1002,7 +897,7 @@
                         ]
                       },
                       "val": {
-                        "u32": 7
+                        "u32": 10
                       }
                     },
                     {
@@ -1110,7 +1005,7 @@
                         ]
                       },
                       "val": {
-                        "u64": "100000"
+                        "u64": "100100"
                       }
                     },
                     {
@@ -1134,7 +1029,7 @@
                         ]
                       },
                       "val": {
-                        "u64": "1"
+                        "u64": "2"
                       }
                     },
                     {
@@ -1259,7 +1154,7 @@
                       "symbol": "amount"
                     },
                     "val": {
-                      "i128": "1005000000000"
+                      "i128": "998012000000"
                     }
                   },
                   {
@@ -1311,7 +1206,7 @@
                       "symbol": "amount"
                     },
                     "val": {
-                      "i128": "5000000000"
+                      "i128": "11988000000"
                     }
                   },
                   {
@@ -1466,7 +1361,7 @@
                       "symbol": "amount"
                     },
                     "val": {
-                      "i128": "997500000000"
+                      "i128": "999994000000"
                     }
                   },
                   {
@@ -1518,7 +1413,7 @@
                       "symbol": "amount"
                     },
                     "val": {
-                      "i128": "2500000000"
+                      "i128": "6000000"
                     }
                   },
                   {
@@ -1715,12 +1610,12 @@
               }
             ],
             "data": {
-              "i128": "2000000000"
+              "i128": "1000000000"
             }
           }
         }
       },
-      "failed_call": true
+      "failed_call": false
     },
     {
       "event": {
@@ -1744,12 +1639,57 @@
               }
             ],
             "data": {
-              "i128": "1000000000"
+              "i128": "4000000000"
             }
           }
         }
       },
-      "failed_call": true
+      "failed_call": false
+    },
+    {
+      "event": {
+        "ext": "v0",
+        "contract_id": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARQG5",
+        "type": "contract",
+        "body": {
+          "v0": {
+            "topics": [
+              {
+                "symbol": "strategy"
+              },
+              {
+                "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFCT4"
+              }
+            ],
+            "data": {
+              "vec": [
+                {
+                  "u64": "1"
+                },
+                {
+                  "address": "CDLDVFKHEZ2RVB3NG4UQA4VPD3TSHV6XMHXMHP2BSGCJ2IIWVTOHGDSG"
+                },
+                {
+                  "address": "CCABDO7UZXYE4W6GVSEGSNNZTKSLFQGKXXQTH6OX7M7GKZ4Z6CUJNGZN"
+                },
+                {
+                  "i128": "1000000000"
+                },
+                {
+                  "i128": "4000000000"
+                },
+                {
+                  "i128": "12012000000"
+                },
+                {
+                  "i128": "12012000000"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "failed_call": false
     }
   ]
 }

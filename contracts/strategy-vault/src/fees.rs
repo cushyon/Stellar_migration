@@ -15,7 +15,7 @@
 use soroban_sdk::Env;
 
 use crate::errors::VaultError;
-use crate::oracle::PRICE_SCALE;
+use crate::oracle::{Prices, Use, PRICE_SCALE};
 use crate::{events, storage, vault};
 
 const SECONDS_PER_YEAR: i128 = 31_536_000;
@@ -43,7 +43,8 @@ pub fn baseline_share_price(decimals_offset: u32) -> Result<i128, VaultError> {
 /// Accrue management + performance fees and mint the corresponding shares to the
 /// fee recipient. Returns `(mgmt_fee, perf_fee)` in base-asset units.
 pub fn collect(e: &Env) -> Result<(i128, i128), VaultError> {
-    collect_at(e, vault::total_assets(e)?)
+    let nav = vault::total_assets(e, &mut Prices::new(e, Use::Strict))?;
+    collect_at(e, nav)
 }
 
 /// `collect` for a NAV that the caller has already read. A fee mints shares and

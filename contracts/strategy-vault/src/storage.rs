@@ -26,6 +26,8 @@ pub enum DataKey {
     EpochHwm,
     EpochFloor,
     EpochActive,
+    PendingAdmin,
+    CodeLocked,
 
     // Persistent storage (per-address TTL)
     Balance(Address),
@@ -70,6 +72,10 @@ pub struct StrategyConfig {
     /// that clears one more step raises the floor by that step. 0 disables it.
     /// PARAM: risk parameter, set per deployment.
     pub lockin_bps: u32,
+    /// Seconds between a stop and the next `start_epoch`. It cannot change
+    /// after construction. It has no effect yet.
+    /// PARAM: risk parameter, set per deployment.
+    pub restart_delay: u64,
 
     // --- Oracle / circuit breaker (Decision 4) ----------------------------
     /// Reflector (SEP-40) oracle contract id, used for NAV pricing and the
@@ -80,7 +86,8 @@ pub struct StrategyConfig {
     /// Reflector's CEX/DEX feed is keyed by symbol (e.g. "XLM", "USDC"), so the
     /// vault needs this to price the tokens it holds by address.
     pub asset_symbols: Map<Address, Symbol>,
-    /// Max |lastprice - mean of the recent prices| / mean before execution halts, in bps.
+    /// Max |lastprice - mean of its older records| / mean, in bps, on each leg
+    /// of a price. Above it, only a trade into the safe asset takes the price.
     /// PARAM: risk parameter, set per deployment.
     pub deviation_bps: u32,
     /// Max price age (seconds) before a quote is rejected as stale.
@@ -90,7 +97,8 @@ pub struct StrategyConfig {
     // --- Inflation protection (Decision 2) --------------------------------
     /// Virtual-share offset exponent: the share-supply term in the conversion
     /// math is `total_supply + 10^decimals_offset` (the asset term is `+1`),
-    /// per OZ ERC-4626. Hardening over the weakest setting (0).
+    /// per OZ ERC-4626. Hardening over the weakest setting (0). It cannot
+    /// change after construction, and the share decimals include it.
     /// PARAM: risk parameter, set per deployment.
     pub decimals_offset: u32,
 
@@ -101,6 +109,9 @@ pub struct StrategyConfig {
     pub mgmt_fee_bps: u32,
     /// Performance fee, bps of the profit. PARAM: risk parameter, set per deployment.
     pub perf_fee_bps: u32,
+    /// Entry fee, bps of each deposit, kept by the vault. It has no effect yet.
+    /// PARAM: risk parameter, set per deployment.
+    pub entry_fee_bps: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -145,6 +156,27 @@ pub fn get_admin(e: &Env) -> Address {
 
 pub fn set_admin(e: &Env, admin: &Address) {
     e.storage().instance().set(&DataKey::Admin, admin);
+}
+
+/// The address that the admin proposed and that has not accepted the role yet.
+pub fn get_pending_admin(e: &Env) -> Option<Address> {
+    e.storage().instance().get(&DataKey::PendingAdmin)
+}
+
+pub fn set_pending_admin(e: &Env, pending: Option<&Address>) {
+    match pending {
+        Some(pending) => e.storage().instance().set(&DataKey::PendingAdmin, pending),
+        None => e.storage().instance().remove(&DataKey::PendingAdmin),
+    }
+}
+
+/// True after `lock_code`. No function removes the key.
+pub fn code_locked(e: &Env) -> bool {
+    e.storage().instance().has(&DataKey::CodeLocked)
+}
+
+pub fn lock_code(e: &Env) {
+    e.storage().instance().set(&DataKey::CodeLocked, &true);
 }
 
 pub fn get_asset(e: &Env) -> Address {

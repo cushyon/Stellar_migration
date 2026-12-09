@@ -621,6 +621,14 @@
                           },
                           {
                             "key": {
+                              "symbol": "entry_fee_bps"
+                            },
+                            "val": {
+                              "u32": 0
+                            }
+                          },
+                          {
+                            "key": {
                               "symbol": "floor_bps"
                             },
                             "val": {
@@ -677,6 +685,14 @@
                           },
                           {
                             "key": {
+                              "symbol": "restart_delay"
+                            },
+                            "val": {
+                              "u64": "0"
+                            }
+                          },
+                          {
+                            "key": {
                               "symbol": "safe_asset"
                             },
                             "val": {
@@ -703,7 +719,7 @@
                         ]
                       },
                       "val": {
-                        "u32": 7
+                        "u32": 10
                       }
                     },
                     {

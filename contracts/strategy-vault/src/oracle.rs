@@ -7,17 +7,17 @@
 //! `prices(Asset, u32) -> Option<Vec<PriceData>>`. Its base is `USD`, prices
 //! carry 14 decimals, and assets are keyed by ticker `Asset::Other(Symbol)`
 //! (e.g. "XLM", "USDC"). There is NO `twap` / `x_last_price` - the deviation
-//! reference is the mean of recent `prices`, and cross-rates are computed
-//! manually. Confirm the contract id at deployment; it lives in
+//! reference is the mean of the older `prices` records, and cross-rates are
+//! computed manually. Confirm the contract id at deployment; it lives in
 //! `StrategyConfig.reflector_id`, never hardcoded.
 //!
 //! Design (Decision 4, YieldBlox-informed): Reflector is the *primary* price
 //! source. The vault NEVER accepts an executor-supplied price.
 
-use soroban_sdk::{contractclient, contracttype, Address, Env, Vec};
+use soroban_sdk::{contractclient, contracttype, Address, Env, Map, Vec};
 
 use crate::errors::VaultError;
-use crate::storage;
+use crate::storage::{self, StrategyConfig};
 
 /// Decimal scale of Reflector prices (14 dp) and of the cross-rate this module
 /// returns. NAV values a risky leg as `risky_balance * get_safe_price / PRICE_SCALE`.
@@ -49,112 +49,211 @@ pub trait ReflectorOracle {
     fn prices(e: Env, asset: Asset, records: u32) -> Option<Vec<PriceData>>;
 }
 
-/// Number of recent records to average for the deviation reference.
+/// Records that the vault asks `prices` for. The newest one is the price under
+/// test, and the older ones make the reference.
 /// PARAM: risk parameter, set per deployment.
 const DEVIATION_RECORDS: u32 = 6;
 
-/// Validated price of one `asset` unit denominated in the BASE asset, scaled by
-/// [`PRICE_SCALE`]. base→base is `PRICE_SCALE` (1.0).
-///
-/// Reflector quotes in USD, so the base-unit price is the cross-rate
-/// `price_asset_usd / price_base_usd` (USD cancels). Both legs are
-/// staleness-checked; the asset leg is also deviation-checked (`lastprice` vs
-/// the mean of recent `prices`). Assumes base and asset share token decimals
-/// (true for the XLM/USDC SACs); a cross-decimal adjustment is a documented
-/// follow-up. PARAM: risk parameter, set per deployment.
-///
-/// Reverts on [`VaultError::PriceUnavailable`] (no quote / unmapped symbol /
-/// ≤0), [`VaultError::OracleStale`], or [`VaultError::OracleDeviation`]. The
-/// halt is a revert (atomic - a bad oracle can never produce a trade); it emits
-/// no event because Soroban rolls events back on revert.
-pub fn get_safe_price(e: &Env, asset: &Address) -> Result<i128, VaultError> {
-    let base = storage::get_asset(e);
-    if *asset == base {
-        return Ok(PRICE_SCALE);
+/// Fewest usable older records that make a reference.
+/// PARAM: risk parameter, set per deployment.
+const MIN_REFERENCE_RECORDS: u32 = 3;
+
+/// Oldest record that counts, in seconds before the last price.
+/// PARAM: risk parameter, set per deployment.
+const REFERENCE_MAX_AGE_SECS: u64 = 3_600;
+
+const _: () = assert!(MIN_REFERENCE_RECORDS >= 1 && MIN_REFERENCE_RECORDS <= DEVIATION_RECORDS);
+
+/// How a last price compares with the mean of its older records. The order is
+/// from best to worst: a cross-rate takes the worse status of its two legs.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reference {
+    Checked,
+    /// Too few usable older records.
+    Missing,
+    Deviating,
+}
+
+/// What the caller does with a price. It decides which status is an error.
+#[derive(Clone, Copy)]
+pub enum Use {
+    /// Deposits, fees, a new epoch and trades that add risk.
+    Strict,
+    /// `withdraw`, `redeem` and `redeem_in_kind`.
+    Exit,
+    /// A trade into the safe asset.
+    DeRisk,
+}
+
+impl Reference {
+    fn require(self, policy: Use) -> Result<(), VaultError> {
+        match (policy, self) {
+            (Use::Strict, Reference::Missing) => Err(VaultError::NoPriceHistory),
+            (Use::Strict | Use::Exit, Reference::Deviating) => Err(VaultError::OracleDeviation),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Last USD price of one asset, with its status.
+#[derive(Clone, Copy)]
+struct Leg {
+    price: i128,
+    reference: Reference,
+}
+
+/// The prices of one call. Each asset is read from the oracle one time, checked
+/// for the use of the call, and kept. The vault never accepts an
+/// executor-supplied price.
+pub struct Prices {
+    policy: Use,
+    worst: Reference,
+    base: Address,
+    base_leg: Option<Leg>,
+    cross: Map<Address, i128>,
+}
+
+impl Prices {
+    pub fn new(e: &Env, policy: Use) -> Self {
+        Prices {
+            policy,
+            worst: Reference::Checked,
+            base: storage::get_asset(e),
+            base_leg: None,
+            cross: Map::new(e),
+        }
     }
 
-    let cfg = storage::get_config(e);
-    let client = ReflectorClient::new(e, &cfg.reflector_id);
-    let now = e.ledger().timestamp();
+    /// True when each price that this call has read is inside the limit of its
+    /// reference.
+    pub fn all_checked(&self) -> bool {
+        self.worst == Reference::Checked
+    }
 
-    let asset_sym = cfg
+    /// Price of one `asset` unit in the base asset, scaled by [`PRICE_SCALE`].
+    /// The base itself is `PRICE_SCALE` (1.0), with no oracle call.
+    ///
+    /// Reflector quotes in USD, so the price is the cross-rate
+    /// `price_asset_usd / price_base_usd` (USD cancels). Assumes base and asset
+    /// share token decimals (true for the XLM/USDC SACs).
+    ///
+    /// A missing, future, stale or non-positive quote is an error for each
+    /// caller: [`VaultError::PriceUnavailable`] or [`VaultError::OracleStale`].
+    /// The use of the call decides the rest: [`VaultError::NoPriceHistory`] and
+    /// [`VaultError::OracleDeviation`]. The halt is a revert, so it emits no
+    /// event.
+    pub fn price(&mut self, e: &Env, asset: &Address) -> Result<i128, VaultError> {
+        if *asset == self.base {
+            return Ok(PRICE_SCALE);
+        }
+        if let Some(price) = self.cross.get(asset.clone()) {
+            return Ok(price);
+        }
+
+        let cfg = storage::get_config(e);
+        let client = ReflectorClient::new(e, &cfg.reflector_id);
+        let asset_leg = read_leg(e, &client, &cfg, asset)?;
+        let base_leg = match self.base_leg {
+            Some(leg) => leg,
+            None => {
+                let leg = read_leg(e, &client, &cfg, &self.base)?;
+                self.base_leg = Some(leg);
+                leg
+            }
+        };
+
+        let status = asset_leg.reference.max(base_leg.reference);
+        status.require(self.policy)?;
+        self.worst = self.worst.max(status);
+
+        // Cross-rate: asset-in-base, scaled. USD cancels.
+        let cross = asset_leg
+            .price
+            .checked_mul(PRICE_SCALE)
+            .ok_or(VaultError::MathOverflow)?
+            / base_leg.price;
+        if cross <= 0 {
+            return Err(VaultError::PriceUnavailable);
+        }
+        self.cross.set(asset.clone(), cross);
+        Ok(cross)
+    }
+}
+
+/// Price of `asset` for the `safe_price` view, under the strict use.
+pub fn get_safe_price(e: &Env, asset: &Address) -> Result<i128, VaultError> {
+    Prices::new(e, Use::Strict).price(e, asset)
+}
+
+fn read_leg(
+    e: &Env,
+    client: &ReflectorClient,
+    cfg: &StrategyConfig,
+    asset: &Address,
+) -> Result<Leg, VaultError> {
+    let symbol = cfg
         .asset_symbols
         .get(asset.clone())
         .ok_or(VaultError::PriceUnavailable)?;
-    let base_sym = cfg
-        .asset_symbols
-        .get(base)
+    let feed = Asset::Other(symbol);
+    let last = client
+        .lastprice(&feed)
         .ok_or(VaultError::PriceUnavailable)?;
-
-    let p_asset = client
-        .lastprice(&Asset::Other(asset_sym.clone()))
-        .ok_or(VaultError::PriceUnavailable)?;
-    if age(now, p_asset.timestamp)? > cfg.staleness {
+    if age(e.ledger().timestamp(), last.timestamp)? > cfg.staleness {
         return Err(VaultError::OracleStale);
     }
-
-    let p_base = client
-        .lastprice(&Asset::Other(base_sym))
-        .ok_or(VaultError::PriceUnavailable)?;
-    if age(now, p_base.timestamp)? > cfg.staleness {
-        return Err(VaultError::OracleStale);
-    }
-
-    if p_asset.price <= 0 || p_base.price <= 0 {
+    if last.price <= 0 {
         return Err(VaultError::PriceUnavailable);
     }
-
-    // Deviation circuit breaker on the asset leg.
-    check_deviation(&client, &Asset::Other(asset_sym), p_asset.price, cfg.deviation_bps)?;
-
-    // Cross-rate: asset-in-base, scaled. USD cancels.
-    let cross = p_asset
-        .price
-        .checked_mul(PRICE_SCALE)
-        .ok_or(VaultError::MathOverflow)?
-        / p_base.price;
-    if cross <= 0 {
-        return Err(VaultError::PriceUnavailable);
-    }
-    Ok(cross)
+    let reference = reference(client, &feed, &last, cfg.deviation_bps)?;
+    Ok(Leg {
+        price: last.price,
+        reference,
+    })
 }
 
-/// Seconds since `timestamp`. A timestamp after the ledger time is an error.
+/// Seconds since `timestamp`. A quote dated after the ledger time has no age.
 fn age(now: u64, timestamp: u64) -> Result<u64, VaultError> {
-    now.checked_sub(timestamp).ok_or(VaultError::MathOverflow)
+    now.checked_sub(timestamp)
+        .ok_or(VaultError::PriceUnavailable)
 }
 
-/// Reject if `lastprice` deviates from the mean of recent `prices` by more than
-/// `deviation_bps`. If the feed returns no history, the breaker is skipped
-/// (staleness still applies).
-fn check_deviation(
+/// Compare `last` with the mean of its usable older records: a positive price,
+/// a time before `last`, and not more than `REFERENCE_MAX_AGE_SECS` before it.
+fn reference(
     client: &ReflectorClient,
-    asset: &Asset,
-    lastprice: i128,
+    feed: &Asset,
+    last: &PriceData,
     deviation_bps: u32,
-) -> Result<(), VaultError> {
-    let Some(history) = client.prices(asset, &DEVIATION_RECORDS) else {
-        return Ok(());
+) -> Result<Reference, VaultError> {
+    let Some(records) = client.prices(feed, &DEVIATION_RECORDS) else {
+        return Ok(Reference::Missing);
     };
-    let n = history.len();
-    if n == 0 {
-        return Ok(());
-    }
     let mut sum: i128 = 0;
-    for pd in history.iter() {
-        sum = sum.checked_add(pd.price).ok_or(VaultError::MathOverflow)?;
+    let mut count: u32 = 0;
+    for record in records.iter() {
+        if record.price > 0
+            && record.timestamp < last.timestamp
+            && last.timestamp - record.timestamp <= REFERENCE_MAX_AGE_SECS
+        {
+            sum = sum
+                .checked_add(record.price)
+                .ok_or(VaultError::MathOverflow)?;
+            count += 1;
+        }
     }
-    let mean = sum / n as i128;
-    if mean <= 0 {
-        return Ok(());
+    if count < MIN_REFERENCE_RECORDS {
+        return Ok(Reference::Missing);
     }
-    let diff = (lastprice - mean).abs();
+    let mean = sum / count as i128;
+    let diff = (last.price - mean).abs();
     let lhs = diff.checked_mul(10_000).ok_or(VaultError::MathOverflow)?;
     let rhs = mean
         .checked_mul(deviation_bps as i128)
         .ok_or(VaultError::MathOverflow)?;
     if lhs > rhs {
-        return Err(VaultError::OracleDeviation);
+        Ok(Reference::Deviating)
+    } else {
+        Ok(Reference::Checked)
     }
-    Ok(())
 }

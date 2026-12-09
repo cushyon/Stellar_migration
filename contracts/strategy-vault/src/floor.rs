@@ -23,7 +23,7 @@
 use soroban_sdk::{contracttype, Env};
 
 use crate::errors::VaultError;
-use crate::oracle::{self, PRICE_SCALE};
+use crate::oracle::{Prices, Use, PRICE_SCALE};
 use crate::{fees, storage, vault};
 
 #[contracttype]
@@ -41,9 +41,13 @@ pub struct EpochState {
 
 /// Share value in safe-asset units, scaled by `PRICE_SCALE`, from a NAV in base
 /// units. With no shares, the value is the baseline that a first deposit gives.
-pub fn share_value_from_nav(e: &Env, nav_base: i128) -> Result<i128, VaultError> {
+pub fn share_value_from_nav(
+    e: &Env,
+    prices: &mut Prices,
+    nav_base: i128,
+) -> Result<i128, VaultError> {
     let cfg = storage::get_config(e);
-    let price_safe = oracle::get_safe_price(e, &cfg.safe_asset)?;
+    let price_safe = prices.price(e, &cfg.safe_asset)?;
     if price_safe <= 0 {
         return Err(VaultError::PriceUnavailable);
     }
@@ -61,14 +65,14 @@ pub fn share_value_from_nav(e: &Env, nav_base: i128) -> Result<i128, VaultError>
 }
 
 /// Live share value in safe units (reads balances and oracle prices).
-pub fn share_value_in_safe(e: &Env) -> Result<i128, VaultError> {
+pub fn share_value_in_safe(e: &Env, prices: &mut Prices) -> Result<i128, VaultError> {
     let supply = storage::get_total_shares(e);
     let nav = if supply > 0 {
-        vault::total_assets(e)?
+        vault::total_assets(e, prices)?
     } else {
         0
     };
-    share_value_from_nav(e, nav)
+    share_value_from_nav(e, prices, nav)
 }
 
 pub fn get_epoch(e: &Env) -> EpochState {
@@ -85,7 +89,7 @@ pub fn get_epoch(e: &Env) -> EpochState {
 /// admin cannot lower a live floor.
 pub fn start(e: &Env) -> Result<EpochState, VaultError> {
     let cfg = storage::get_config(e);
-    let value = share_value_in_safe(e)?;
+    let value = share_value_in_safe(e, &mut Prices::new(e, Use::Strict))?;
     if value <= 0 {
         return Err(VaultError::PriceUnavailable);
     }
@@ -132,32 +136,39 @@ pub fn ratchet(e: &Env, value: i128) -> Result<i128, VaultError> {
 }
 
 /// True once the share value is at or under the floor: the strategy has stopped.
-pub fn is_stopped(e: &Env) -> Result<bool, VaultError> {
+pub fn is_stopped(e: &Env, prices: &mut Prices) -> Result<bool, VaultError> {
     let st = get_epoch(e);
     if !st.active {
         return Ok(false);
     }
-    Ok(share_value_in_safe(e)? <= st.floor)
+    Ok(share_value_in_safe(e, prices)? <= st.floor)
 }
 
 /// `is_stopped` for a NAV that the caller has already read.
-pub fn is_stopped_at(e: &Env, nav_base: i128) -> Result<bool, VaultError> {
+pub fn is_stopped_at(e: &Env, prices: &mut Prices, nav_base: i128) -> Result<bool, VaultError> {
     let st = get_epoch(e);
     if !st.active {
         return Ok(false);
     }
-    Ok(share_value_from_nav(e, nav_base)? <= st.floor)
+    Ok(share_value_from_nav(e, prices, nav_base)? <= st.floor)
 }
 
-/// Gate for one strategy trade, evaluated after the swap.
+/// Gate for one strategy trade, evaluated after the swap. `checked` is false
+/// when a price of the trade has no reference or is outside its limit.
 pub fn check_trade(
     e: &Env,
     adds_risk: bool,
+    checked: bool,
     value_before: i128,
     value_after: i128,
 ) -> Result<(), VaultError> {
     if !get_epoch(e).active {
         return Err(VaultError::EpochNotStarted);
+    }
+    // Only a trade into the safe asset can pass with such a price. It then
+    // leaves the epoch as it is.
+    if !adds_risk && !checked {
+        return Ok(());
     }
     // A new high reached before this trade lifts the floor first.
     let floor = ratchet(e, value_before)?;
