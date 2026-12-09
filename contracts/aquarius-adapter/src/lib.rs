@@ -55,7 +55,8 @@ impl AquariusAdapter {
     /// The pool and its token list cannot change after the deployment.
     pub fn __constructor(e: Env, pool: Address) {
         let tokens = AquariusPoolClient::new(&e, &pool).get_tokens();
-        if tokens.len() < 2 {
+        // Two tokens only. With more, a pool that changes its token order can pay a third token.
+        if tokens.len() != 2 {
             panic_with_error!(&e, AdapterError::InvalidPool);
         }
         e.storage().instance().set(&POOL, &pool);

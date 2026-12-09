@@ -3,7 +3,10 @@
 extern crate std;
 
 use super::*;
-use crate::test_pool::{Pull, Script, SwapCall, TestPool, TestPoolArgs, TestPoolClient};
+use crate::test_pool::{
+    Hook, HookAt, HookToken, HookTokenClient, Pull, Script, SwapCall, TestPool, TestPoolArgs,
+    TestPoolClient,
+};
 use soroban_sdk::testutils::storage::Instance as _;
 use soroban_sdk::testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke};
 use soroban_sdk::token::StellarAssetClient;
@@ -55,6 +58,12 @@ const POOL_SWAP_KILLED: u32 = 206;
 const TOKEN_BALANCE_ERROR: u32 = 10;
 /// Not a contract code: the host stopped the call.
 const STOPPED_BY_THE_HOST: InvokeError = InvokeError::Abort;
+/// Archival settings of mainnet, read on 2026-12-09. A value counts the current ledger.
+const MAINNET_MIN_PERSISTENT_ENTRY_TTL: u32 = 2_073_600;
+const MAINNET_MAX_ENTRY_TTL: u32 = 3_110_400;
+/// Archival settings of the test ledger of the SDK.
+const TEST_MIN_PERSISTENT_ENTRY_TTL: u32 = 4_096;
+const TEST_MAX_ENTRY_TTL: u32 = 6_312_000;
 
 struct World {
     e: Env,
@@ -77,6 +86,11 @@ impl World {
 
     fn vault(&self) -> TestVaultClient<'_> {
         TestVaultClient::new(&self.e, &self.vault)
+    }
+
+    /// Only for a world from `world_with_a_hook_token`.
+    fn hook_token(&self) -> HookTokenClient<'_> {
+        HookTokenClient::new(&self.e, &self.token_1)
     }
 
     fn balance(&self, token: &Address, holder: &Address) -> i128 {
@@ -159,6 +173,54 @@ fn world() -> World {
     world_in(Env::default())
 }
 
+fn env_with_ttl_settings(min_persistent_entry_ttl: u32, max_entry_ttl: u32) -> Env {
+    let e = Env::default();
+    e.ledger().with_mut(|ledger| {
+        ledger.min_persistent_entry_ttl = min_persistent_entry_ttl;
+        ledger.max_entry_ttl = max_entry_ttl;
+    });
+    e
+}
+
+fn mainnet_world() -> World {
+    world_in(env_with_ttl_settings(
+        MAINNET_MIN_PERSISTENT_ENTRY_TTL,
+        MAINNET_MAX_ENTRY_TTL,
+    ))
+}
+
+/// `token_1` is a hook token. The adapter holds 1 000 `token_0` of the trader and 5 000 more,
+/// so a balance is never the cause of a refusal.
+fn world_with_a_hook_token() -> (World, Address) {
+    let e = Env::default();
+    let admin = Address::generate(&e);
+    let token_0 = e
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let token_1 = e.register(HookToken, ());
+    let pool = e.register(
+        TestPool,
+        TestPoolArgs::__constructor(&vec![&e, token_0.clone(), token_1.clone()]),
+    );
+    let adapter = e.register(AquariusAdapter, AquariusAdapterArgs::__constructor(&pool));
+    let vault = e.register(TestVault, ());
+    let w = World {
+        e,
+        admin,
+        token_0,
+        token_1,
+        pool,
+        adapter,
+        vault,
+    };
+    w.mint(&w.token_0, &w.pool, POOL_FUNDS);
+    w.hook_token().mint(&w.pool, &POOL_FUNDS);
+    let trader = w.trader_with(&w.token_0, 1_000);
+    w.send(&w.token_0, &trader, &w.adapter, 1_000);
+    w.mint(&w.token_0, &w.adapter, 5_000);
+    (w, trader)
+}
+
 /// The pool pulls the input one time, pays `pay`, and reports `pay`.
 fn honest(pay: i128) -> Script {
     Script {
@@ -186,6 +248,20 @@ fn constructor_refuses_a_pool_with_fewer_than_two_tokens() {
     let e = Env::default();
     let token = Address::generate(&e);
     let pool = e.register(TestPool, TestPoolArgs::__constructor(&vec![&e, token]));
+    e.register(AquariusAdapter, AquariusAdapterArgs::__constructor(&pool));
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #7004)")]
+fn constructor_refuses_a_pool_with_more_than_two_tokens() {
+    let e = Env::default();
+    let tokens = vec![
+        &e,
+        Address::generate(&e),
+        Address::generate(&e),
+        Address::generate(&e),
+    ];
+    let pool = e.register(TestPool, TestPoolArgs::__constructor(&tokens));
     e.register(AquariusAdapter, AquariusAdapterArgs::__constructor(&pool));
 }
 
@@ -328,6 +404,32 @@ fn vault_trades_in_both_directions_with_no_signature() {
 }
 
 #[test]
+fn swap_works_with_large_amounts() {
+    let w = world();
+    // 2^60 does not fit the small form of an `i128` value. 2^100 is above the `i64` limit.
+    for amount_in in [1_i128 << 60, 1 << 100] {
+        let trader = w.trader_with(&w.token_0, amount_in);
+        w.send(&w.token_0, &trader, &w.adapter, amount_in);
+        w.mint(&w.token_1, &w.pool, amount_in);
+        w.pool().set_script(&honest(amount_in - 7));
+        let pool_input_before = w.balance(&w.token_0, &w.pool);
+
+        let amount_out = w
+            .adapter()
+            .swap(&w.token_0, &w.token_1, &amount_in, &trader);
+
+        assert_eq!(amount_out, amount_in - 7);
+        assert_eq!(w.pool().last_call().unwrap().in_amount, amount_in as u128);
+        assert_eq!(w.balance(&w.token_1, &trader), amount_in - 7);
+        assert_eq!(
+            w.balance(&w.token_0, &w.pool),
+            pool_input_before + amount_in
+        );
+        w.assert_adapter_is_empty();
+    }
+}
+
+#[test]
 fn swap_forwards_the_balance_delta_not_the_reported_amount() {
     let w = world();
     let trader = w.trader_with(&w.token_0, 1_000);
@@ -449,6 +551,101 @@ fn pool_cannot_pull_the_output_token() {
         ..honest(990)
     });
     assert_host_stops_the_swap(&w, &trader);
+}
+
+#[test]
+fn authorization_cannot_be_used_after_the_pool_call() {
+    let (w, trader) = world_with_a_hook_token();
+    // The pool does not pull, so the pool call does not use the authorization.
+    w.pool().set_script(&Script {
+        pull: Pull::Nothing,
+        ..honest(0)
+    });
+    // `balance` call 1 is the read before the pool call. Call 2 is the read after it.
+    w.hook_token().set_hook(&Hook {
+        at: HookAt::BalanceCall(2),
+        token: w.token_0.clone(),
+        from: w.adapter.clone(),
+        to: w.pool.clone(),
+        amount: 1_000,
+    });
+
+    let amount_out = w.adapter().swap(&w.token_0, &w.token_1, &1_000, &trader);
+
+    assert_eq!(amount_out, 0);
+    assert_eq!(w.hook_token().hook_result(), Some(false));
+    assert_eq!(w.balance(&w.token_0, &w.pool), POOL_FUNDS);
+    assert_eq!(w.balance(&w.token_0, &trader), 1_000);
+    assert_eq!(w.balance(&w.token_0, &w.adapter), 5_000);
+}
+
+#[test]
+fn contract_under_the_pool_can_make_the_exact_pull_only() {
+    let (w, trader) = world_with_a_hook_token();
+    let other = Address::generate(&w.e);
+    // The pool does not pull. It pays 5 of the hook token, and that `transfer` runs the hook.
+    w.pool().set_script(&Script {
+        pull: Pull::Nothing,
+        ..honest(5)
+    });
+
+    for (amount, to) in [(999, &w.pool), (1_001, &w.pool), (1_000, &other)] {
+        w.hook_token().set_hook(&Hook {
+            at: HookAt::Transfer,
+            token: w.token_0.clone(),
+            from: w.adapter.clone(),
+            to: to.clone(),
+            amount,
+        });
+        let amount_out = w.adapter().swap(&w.token_0, &w.token_1, &1_000, &trader);
+        assert_eq!(amount_out, 5);
+        assert_eq!(w.hook_token().hook_result(), Some(false), "{amount}");
+        // The adapter sent the full input back.
+        assert_eq!(w.balance(&w.token_0, &trader), 1_000);
+        assert_eq!(w.balance(&w.token_0, &w.pool), POOL_FUNDS);
+        assert_eq!(w.balance(&w.token_0, &other), 0);
+        assert_eq!(w.balance(&w.token_0, &w.adapter), 5_000);
+        w.send(&w.token_0, &trader, &w.adapter, 1_000);
+    }
+
+    // Control: the token can make the pull that the adapter authorized for the pool.
+    w.hook_token().set_hook(&Hook {
+        at: HookAt::Transfer,
+        token: w.token_0.clone(),
+        from: w.adapter.clone(),
+        to: w.pool.clone(),
+        amount: 1_000,
+    });
+    let amount_out = w.adapter().swap(&w.token_0, &w.token_1, &1_000, &trader);
+    assert_eq!(amount_out, 5);
+    assert_eq!(w.hook_token().hook_result(), Some(true));
+    assert_eq!(w.balance(&w.token_0, &trader), 0);
+    assert_eq!(w.balance(&w.token_0, &w.pool), POOL_FUNDS + 1_000);
+    assert_eq!(w.balance(&w.token_0, &w.adapter), 5_000);
+}
+
+#[test]
+fn pool_cannot_call_the_adapter_back() {
+    let w = world();
+    // Tokens that stay in the adapter: a second swap inside the first one could take them.
+    w.mint(&w.token_0, &w.adapter, 50_000);
+    w.mint(&w.token_1, &w.adapter, 50_000);
+    // Control: outside a swap, the pool can call the adapter.
+    assert!(w.pool().can_call(&w.adapter));
+
+    w.pool().set_script(&honest(4_950));
+    w.pool().set_call_back(&w.adapter);
+    let amount_out = w
+        .vault()
+        .trade(&w.adapter, &w.token_0, &w.token_1, &5_000, &4_900);
+
+    assert_eq!(amount_out, 4_950);
+    // The getter `pool`, then a second `swap`: the host refused the two calls.
+    assert_eq!(w.pool().call_back_results(), Some(vec![&w.e, false, false]));
+    assert_eq!(w.balance(&w.token_0, &w.adapter), 50_000);
+    assert_eq!(w.balance(&w.token_1, &w.adapter), 50_000);
+    assert_eq!(w.balance(&w.token_0, &w.vault), VAULT_FUNDS - 5_000);
+    assert_eq!(w.balance(&w.token_1, &w.vault), VAULT_FUNDS + 4_950);
 }
 
 #[test]
@@ -645,14 +842,22 @@ fn limit_tokens_sent_outside_a_trade_can_be_used_by_any_caller() {
     w.assert_adapter_is_empty();
 }
 
+fn instance_ttl_of(w: &World, contract: &Address) -> u32 {
+    w.e.as_contract(contract, || w.e.storage().instance().get_ttl())
+}
+
 fn instance_ttl(w: &World) -> u32 {
-    w.e.as_contract(&w.adapter, || w.e.storage().instance().get_ttl())
+    instance_ttl_of(w, &w.adapter)
 }
 
 #[test]
 fn instance_ttl_untouched_above_the_threshold() {
-    // A new entry of the test ledger is under the threshold: the constructor extended it.
-    let w = world();
+    // A new entry of this ledger is under the threshold, so the constructor extended it.
+    // The maximum of this ledger is above the target, so the extension reached the target.
+    let w = world_in(env_with_ttl_settings(
+        TEST_MIN_PERSISTENT_ENTRY_TTL,
+        TEST_MAX_ENTRY_TTL,
+    ));
     assert_eq!(instance_ttl(&w), INSTANCE_TTL_TARGET);
 
     w.e.ledger()
@@ -668,10 +873,8 @@ fn instance_ttl_untouched_above_the_threshold() {
 #[test]
 fn instance_ttl_extended_to_target_under_the_threshold() {
     // New entries live 6 000 000 ledgers here, so the other contracts stay live.
-    let e = Env::default();
-    e.ledger()
-        .with_mut(|ledger| ledger.min_persistent_entry_ttl = 6_000_000);
-    let w = world_in(e);
+    // The maximum of this ledger is above the target, so the extension reaches the target.
+    let w = world_in(env_with_ttl_settings(6_000_000, TEST_MAX_ENTRY_TTL));
     let ttl_at_deployment = instance_ttl(&w);
     assert!(ttl_at_deployment > INSTANCE_TTL_TARGET);
 
@@ -684,4 +887,52 @@ fn instance_ttl_extended_to_target_under_the_threshold() {
     w.vault()
         .trade(&w.adapter, &w.token_0, &w.token_1, &5_000, &4_900);
     assert_eq!(instance_ttl(&w), INSTANCE_TTL_TARGET);
+}
+
+#[test]
+fn mainnet_settings_constructor_does_not_extend_a_new_instance() {
+    let w = mainnet_world();
+    // The test vault never extends its instance: it has the TTL that the network gives.
+    let network_ttl = instance_ttl_of(&w, &w.vault);
+    assert_eq!(network_ttl, MAINNET_MIN_PERSISTENT_ENTRY_TTL - 1);
+    assert!(network_ttl > INSTANCE_TTL_THRESHOLD);
+    assert_eq!(instance_ttl(&w), network_ttl);
+}
+
+#[test]
+fn mainnet_settings_swap_above_the_threshold_does_not_extend() {
+    let w = mainnet_world();
+    // One ledger before the TTL is at the threshold.
+    let wait = instance_ttl(&w) - INSTANCE_TTL_THRESHOLD - 1;
+    w.e.ledger()
+        .with_mut(|ledger| ledger.sequence_number += wait);
+    assert_eq!(instance_ttl(&w), INSTANCE_TTL_THRESHOLD + 1);
+
+    w.pool().set_script(&honest(4_950));
+    w.vault()
+        .trade(&w.adapter, &w.token_0, &w.token_1, &5_000, &4_900);
+    assert_eq!(instance_ttl(&w), INSTANCE_TTL_THRESHOLD + 1);
+}
+
+#[test]
+fn mainnet_settings_swap_at_or_under_the_threshold_extends_to_the_network_maximum() {
+    // The target is equal to the `max_entry_ttl` of mainnet, and that value counts the current
+    // ledger. So the network cuts the extension one ledger under the target.
+    assert_eq!(INSTANCE_TTL_TARGET, MAINNET_MAX_ENTRY_TTL);
+
+    for under_the_threshold in [0, 1_000] {
+        let w = mainnet_world();
+        let wait = instance_ttl(&w) - INSTANCE_TTL_THRESHOLD + under_the_threshold;
+        w.e.ledger()
+            .with_mut(|ledger| ledger.sequence_number += wait);
+        assert_eq!(
+            instance_ttl(&w),
+            INSTANCE_TTL_THRESHOLD - under_the_threshold
+        );
+
+        w.pool().set_script(&honest(4_950));
+        w.vault()
+            .trade(&w.adapter, &w.token_0, &w.token_1, &5_000, &4_900);
+        assert_eq!(instance_ttl(&w), INSTANCE_TTL_TARGET - 1);
+    }
 }
