@@ -1,0 +1,446 @@
+import { Keypair, Networks, StrKey } from "@stellar/stellar-sdk";
+
+export type StellarNetwork = "testnet" | "mainnet";
+
+export interface Config {
+  network: StellarNetwork;
+  databaseUrl: string;
+  rpcUrl: string;
+  rpcTimeoutMs: number;
+  networkPassphrase: string;
+  vaultId: string;
+  baseAssetId: string;
+  reflectorId: string;
+  cronIntervalSeconds: number;
+  startLedger: number | undefined;
+  port: number;
+  poolAlign: {
+    enabled: boolean;
+    routerId: string;
+    toleranceBps: number;
+    feeBps: number;
+    slippageBps: number;
+    baseReserveKept: number;
+    minAmountIn: number;
+    faucetUrl: string;
+  };
+  keeper: {
+    enabled: boolean;
+    vaultId: string;
+    riskyAssetId: string;
+    routerId: string;
+    engineUrl: string;
+    engineHttpHosts: string[];
+    engineTimeoutMs: number;
+    operatorSecret: string;
+    operatorPublicKey: string;
+    driftBps: number;
+    slippageBps: number;
+    deadlineSeconds: number;
+    rejectBackoffSeconds: number;
+    unconfirmedAlertHours: number;
+    confirmTimeoutMs: number;
+    feeStroops: string;
+    cushionAlertPct: number;
+  };
+  referral: {
+    referrerShareBps: number;
+  };
+  alerts: {
+    label: string;
+    telegramBotToken: string;
+    telegramChatId: string;
+    webhookUrl: string;
+    timeoutMs: number;
+    repeatMinutes: number;
+  };
+  warnings: string[];
+}
+
+/// One error that lists every problem of the configuration.
+export class ConfigError extends Error {
+  constructor(readonly problems: readonly string[]) {
+    super(
+      `The configuration is refused. Problems: ${problems.length}.\n` +
+        problems.map((problem) => `- ${problem}`).join("\n")
+    );
+    this.name = "ConfigError";
+  }
+}
+
+const TESTNET_RPC_URL = "https://soroban-testnet.stellar.org";
+const TESTNET_ENGINE_URL = "http://localhost:8000";
+const TESTNET_FAUCET_URL = "https://api.soroswap.finance/api/faucet";
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/// Refuse http:// for a host that is not local and not in `httpHosts`.
+/// The message never holds the URL: a URL can hold a key.
+export function assertSafeUrl(name: string, value: string, httpHosts: readonly string[] = []): void {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`${name} is not a URL.`);
+  }
+  if (url.protocol === "https:") return;
+  if (url.protocol !== "http:") throw new Error(`${name} must start with https:// or http://.`);
+  const host = url.hostname.toLowerCase();
+  const accepted = LOCAL_HOSTS.concat(httpHosts.map((h) => h.toLowerCase()));
+  if (accepted.includes(host)) return;
+  throw new Error(`${name} uses http:// for a host that is not local. Use https://.`);
+}
+
+function isWebUrl(value: string): boolean {
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "https:" || protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+interface NumberRule {
+  fallback: number;
+  /// A risk parameter: on mainnet it needs an explicit value.
+  param?: boolean;
+  integer?: boolean;
+  min?: number;
+  max?: number;
+}
+
+/// Throws one `ConfigError` with every problem. No message holds a value.
+/// On testnet a fault is a warning, except a required value that is missing
+/// and a NETWORK_PASSPHRASE of another network.
+export function loadConfig(env: NodeJS.ProcessEnv): Config {
+  const problems: string[] = [];
+  const warnings: string[] = [];
+
+  // An empty value is no value.
+  const text = (name: string): string | undefined => {
+    const value = env[name]?.trim();
+    return value ? value : undefined;
+  };
+
+  const rawNetwork = text("STELLAR_NETWORK")?.toLowerCase();
+  let network: StellarNetwork = "testnet";
+  let networkKnown = true;
+  if (rawNetwork === "testnet" || rawNetwork === "mainnet") {
+    network = rawNetwork;
+  } else if (rawNetwork === undefined) {
+    warnings.push('STELLAR_NETWORK has no value. The service uses the testnet rules. Set it to "testnet" or "mainnet".');
+  } else {
+    networkKnown = false;
+    problems.push('STELLAR_NETWORK must be "testnet" or "mainnet". The other checks ran with the testnet rules.');
+  }
+  const mainnet = network === "mainnet";
+
+  // A problem on mainnet. On testnet a warning: the start must not stop there.
+  const strict = (message: string, testnetNote = "") => {
+    if (mainnet) problems.push(message);
+    else warnings.push(message + testnetNote);
+  };
+  const USES_DEFAULT = " The service uses the default value.";
+
+  const requiredText = (name: string): string => {
+    const value = text(name);
+    if (value === undefined) problems.push(`${name} has no value.`);
+    return value ?? "";
+  };
+
+  const number = (name: string, rule: NumberRule): number => {
+    const raw = text(name);
+    if (raw === undefined) {
+      if (rule.param && mainnet) {
+        problems.push(`${name} has no value. On mainnet each risk parameter needs an explicit value.`);
+      }
+      return rule.fallback;
+    }
+    const value = Number(raw);
+    const fault = !Number.isFinite(value)
+      ? "is not a number"
+      : rule.integer && !Number.isInteger(value)
+        ? "must be a whole number"
+        : rule.min !== undefined && value < rule.min
+          ? `must be ${rule.min} or more`
+          : rule.max !== undefined && value > rule.max
+            ? `must be ${rule.max} or less`
+            : undefined;
+    if (fault === undefined) return value;
+    strict(`${name} ${fault}.`, USES_DEFAULT);
+    return rule.fallback;
+  };
+
+  const flag = (name: string): boolean => {
+    const raw = text(name)?.toLowerCase();
+    if (raw === undefined || raw === "false") return false;
+    if (raw === "true") return true;
+    strict(`${name} must be "true" or "false".`, ' The service reads it as "false".');
+    return false;
+  };
+
+  const contractId = (name: string): string | undefined => {
+    const raw = text(name);
+    if (raw !== undefined && !StrKey.isValidContract(raw)) {
+      strict(`${name} is not a contract id (an address that starts with C).`);
+    }
+    return raw;
+  };
+
+  const requiredContractId = (name: string): string => {
+    if (text(name) === undefined) {
+      problems.push(`${name} has no value.`);
+      return "";
+    }
+    return contractId(name) ?? "";
+  };
+
+  const safeUrl = (name: string, value: string, httpHosts: readonly string[] = [], hint = "") => {
+    if (!isWebUrl(value)) {
+      strict(`${name} is not an http or https URL.`);
+      return;
+    }
+    try {
+      assertSafeUrl(name, value, httpHosts);
+    } catch (e) {
+      strict((e as Error).message + hint);
+    }
+  };
+
+  const networkPassphrase = mainnet ? Networks.PUBLIC : Networks.TESTNET;
+  const givenPassphrase = text("NETWORK_PASSPHRASE");
+  if (networkKnown && givenPassphrase !== undefined && givenPassphrase !== networkPassphrase) {
+    problems.push(
+      `NETWORK_PASSPHRASE is not the passphrase of ${network}. ` +
+        "Set STELLAR_NETWORK and remove NETWORK_PASSPHRASE: the passphrase comes from STELLAR_NETWORK."
+    );
+  }
+
+  let rpcUrl = text("SOROBAN_RPC_URL");
+  if (rpcUrl === undefined) {
+    if (mainnet) problems.push("SOROBAN_RPC_URL has no value. On mainnet it has no default.");
+    rpcUrl = mainnet ? "" : TESTNET_RPC_URL;
+  } else {
+    safeUrl("SOROBAN_RPC_URL", rpcUrl);
+  }
+  // The SDK reads 0 as "no limit".
+  const rpcTimeoutMs = number("RPC_TIMEOUT_MS", { fallback: 15_000, integer: true, min: 1, max: MAX_TIMEOUT_MS });
+
+  const databaseUrl = requiredText("DATABASE_URL");
+  const vaultId = requiredContractId("VAULT_CONTRACT_ID");
+  const baseAssetId = requiredContractId("BASE_ASSET_ID");
+  const reflectorId = contractId("REFLECTOR_CONTRACT_ID") ?? "";
+
+  // PARAM: risk parameter, set per deployment.
+  const cronIntervalSeconds = number("CRON_INTERVAL_SECONDS", { fallback: 30, param: true, integer: true, min: 1 });
+  if (cronIntervalSeconds > 59 && (cronIntervalSeconds % 60 !== 0 || cronIntervalSeconds > 59 * 60)) {
+    strict("CRON_INTERVAL_SECONDS must be 59 or less, or a multiple of 60 up to 3540.");
+  }
+
+  const startLedgerRaw = text("START_LEDGER");
+  let startLedger: number | undefined;
+  if (startLedgerRaw === undefined) {
+    if (mainnet) {
+      problems.push("START_LEDGER has no value. On mainnet it is the ledger of the vault deployment transaction.");
+    }
+  } else if (/^[1-9][0-9]*$/.test(startLedgerRaw)) {
+    startLedger = Number(startLedgerRaw);
+  } else {
+    strict("START_LEDGER must be a whole number, 1 or more.", " The service ignores it.");
+  }
+  const port = number("PORT", { fallback: 8080, integer: true, min: 1, max: 65_535 });
+
+  const poolAlignAsked = flag("TESTNET_POOL_ALIGN");
+  if (mainnet && poolAlignAsked) {
+    problems.push("TESTNET_POOL_ALIGN is true. The pool alignment is for the testnet only.");
+  }
+  // An empty faucet URL turns the faucet call off, so only a missing variable gets the default.
+  const faucetRaw = env.SOROSWAP_FAUCET_URL;
+  const faucetUrl = mainnet ? "" : faucetRaw === undefined ? TESTNET_FAUCET_URL : faucetRaw.trim();
+  if (faucetUrl) safeUrl("SOROSWAP_FAUCET_URL", faucetUrl);
+  const poolAlign = {
+    enabled: poolAlignAsked && !mainnet,
+    routerId: contractId("SOROSWAP_ROUTER_ID") ?? "",
+    toleranceBps: number("POOL_ALIGN_TOLERANCE_BPS", { fallback: 20, min: 0 }),
+    feeBps: number("POOL_ALIGN_FEE_BPS", { fallback: 30, min: 0, max: 10_000 }),
+    slippageBps: number("POOL_ALIGN_SLIPPAGE_BPS", { fallback: 200, min: 0, max: 10_000 }),
+    // Stroops of XLM the operator keeps for transaction fees.
+    baseReserveKept: number("POOL_ALIGN_BASE_KEPT", { fallback: 500_000_000, integer: true, min: 0 }),
+    minAmountIn: number("POOL_ALIGN_MIN_AMOUNT_IN", { fallback: 10_000_000, integer: true, min: 0 }),
+    faucetUrl,
+  };
+
+  const keeperEnabled = flag("KEEPER_ENABLED");
+  const routerId = contractId("KEEPER_ROUTER_ID") ?? "";
+
+  const engineHttpHosts = (text("STRATEGY_ENGINE_HTTP_HOSTS") ?? "")
+    .split(",")
+    .map((host) => host.trim())
+    .filter(Boolean);
+  let engineUrl = text("STRATEGY_ENGINE_URL");
+  if (engineUrl === undefined) {
+    if (mainnet) problems.push("STRATEGY_ENGINE_URL has no value. On mainnet it has no default.");
+    engineUrl = mainnet ? "" : TESTNET_ENGINE_URL;
+  } else {
+    safeUrl(
+      "STRATEGY_ENGINE_URL",
+      engineUrl,
+      engineHttpHosts,
+      " For a private host, write its name in STRATEGY_ENGINE_HTTP_HOSTS."
+    );
+  }
+
+  // Operator key. Never commit it. Without it the keeper skips its cycle.
+  const operatorSecret = text("KEEPER_OPERATOR_SECRET") ?? "";
+  const operatorPublicKey = text("KEEPER_OPERATOR_PUBLIC") ?? "";
+  if (operatorPublicKey && !StrKey.isValidEd25519PublicKey(operatorPublicKey)) {
+    strict("KEEPER_OPERATOR_PUBLIC is not an account id (an address that starts with G).");
+  }
+  if (operatorSecret) {
+    if (!StrKey.isValidEd25519SecretSeed(operatorSecret)) {
+      strict("KEEPER_OPERATOR_SECRET is not a secret key (a key that starts with S).");
+    } else if (operatorPublicKey && Keypair.fromSecret(operatorSecret).publicKey() !== operatorPublicKey) {
+      strict("KEEPER_OPERATOR_SECRET is not the secret key of KEEPER_OPERATOR_PUBLIC.");
+    }
+  }
+  if (keeperEnabled && (!operatorSecret || !operatorPublicKey)) {
+    strict(
+      "KEEPER_ENABLED is true, but KEEPER_OPERATOR_SECRET or KEEPER_OPERATOR_PUBLIC has no value. " +
+        "The keeper skips each cycle."
+    );
+  }
+  if (keeperEnabled && !routerId) {
+    strict("KEEPER_ENABLED is true, but KEEPER_ROUTER_ID has no value. The keeper skips each cycle.");
+  }
+
+  // PARAM: risk parameter, set per deployment.
+  let feeStroops = text("KEEPER_FEE_STROOPS");
+  if (feeStroops === undefined) {
+    if (mainnet) {
+      problems.push("KEEPER_FEE_STROOPS has no value. On mainnet each risk parameter needs an explicit value.");
+    }
+  } else if (!/^[1-9][0-9]*$/.test(feeStroops)) {
+    strict("KEEPER_FEE_STROOPS must be a whole number of stroops, 1 or more.", USES_DEFAULT);
+    feeStroops = undefined;
+  }
+
+  const keeper = {
+    enabled: keeperEnabled,
+    vaultId: contractId("KEEPER_VAULT_ID") ?? vaultId,
+    // Only for a vault whose base asset is the safe asset. When the base asset
+    // is the risky leg (the product shape), the keeper derives the roles from
+    // the vault config and this value is not used.
+    riskyAssetId: contractId("KEEPER_RISKY_ASSET_ID") ?? "",
+    routerId,
+    engineUrl,
+    engineHttpHosts,
+    engineTimeoutMs: number("STRATEGY_ENGINE_TIMEOUT_MS", { fallback: 15_000, integer: true, min: 1 }),
+    operatorSecret,
+    operatorPublicKey,
+    // Rebalance only when the gap to the target is at least this large.
+    // PARAM: risk parameter, set per deployment.
+    driftBps: number("KEEPER_DRIFT_BPS", { fallback: 100, param: true, min: 0, max: 10_000 }),
+    // Room under the oracle price for min_amount_out.
+    // PARAM: risk parameter, set per deployment.
+    slippageBps: number("KEEPER_SLIPPAGE_BPS", { fallback: 50, param: true, min: 0, max: 10_000 }),
+    // PARAM: risk parameter, set per deployment.
+    deadlineSeconds: number("KEEPER_DEADLINE_SECONDS", { fallback: 120, param: true, integer: true, min: 1 }),
+    // Wait after a rejection instead of sending the same proposal again.
+    // PARAM: risk parameter, set per deployment.
+    rejectBackoffSeconds: number("KEEPER_REJECT_BACKOFF_SECONDS", { fallback: 300, param: true, min: 0 }),
+    // Alert about a sent but unconfirmed trade only while it is this recent.
+    unconfirmedAlertHours: number("KEEPER_UNCONFIRMED_ALERT_HOURS", { fallback: 24, min: 0 }),
+    confirmTimeoutMs: number("KEEPER_CONFIRM_TIMEOUT_MS", { fallback: 60_000, integer: true, min: 1 }),
+    feeStroops: feeStroops ?? "1000000",
+    // Points of the epoch start value above the floor (0.05 = 5 points).
+    // PARAM: risk parameter, set per deployment.
+    cushionAlertPct: number("KEEPER_CUSHION_ALERT_PCT", { fallback: 0.05, param: true, min: 0, max: 1 }),
+  };
+
+  // The referrer's share of the performance fee paid by a referee, in bps of that fee.
+  // PARAM: risk parameter, set per deployment.
+  const referral = {
+    referrerShareBps: number("REFERRAL_REFERRER_SHARE_BPS", {
+      fallback: 2000,
+      param: true,
+      integer: true,
+      min: 0,
+      max: 10_000,
+    }),
+  };
+
+  const telegramBotToken = text("ALERT_TELEGRAM_BOT_TOKEN") ?? "";
+  const telegramChatId = text("ALERT_TELEGRAM_CHAT_ID") ?? "";
+  const webhookUrl = text("ALERT_WEBHOOK_URL") ?? "";
+  if (Boolean(telegramBotToken) !== Boolean(telegramChatId)) {
+    strict(
+      "ALERT_TELEGRAM_BOT_TOKEN and ALERT_TELEGRAM_CHAT_ID go together. " +
+        "One of them has no value, so Telegram gets no alert."
+    );
+  }
+  if (webhookUrl) safeUrl("ALERT_WEBHOOK_URL", webhookUrl);
+  const hasChannel = Boolean(telegramBotToken && telegramChatId) || Boolean(webhookUrl);
+  if (!hasChannel) {
+    if (mainnet) {
+      problems.push(
+        "No alert channel. On mainnet set ALERT_TELEGRAM_BOT_TOKEN with ALERT_TELEGRAM_CHAT_ID, or ALERT_WEBHOOK_URL."
+      );
+    } else {
+      warnings.push("No alert channel. The alerts stay in the service log.");
+    }
+  }
+  const alerts = {
+    label: text("ALERT_LABEL") ?? `cushion-${network}`,
+    telegramBotToken,
+    telegramChatId,
+    webhookUrl,
+    timeoutMs: number("ALERT_TIMEOUT_MS", { fallback: 8000, integer: true, min: 1 }),
+    // An alert that stays true is repeated at most this often.
+    repeatMinutes: number("ALERT_REPEAT_MINUTES", { fallback: 60, min: 0 }),
+  };
+
+  if (problems.length > 0) throw new ConfigError(problems);
+
+  return {
+    network,
+    databaseUrl,
+    rpcUrl,
+    rpcTimeoutMs,
+    networkPassphrase,
+    vaultId,
+    baseAssetId,
+    reflectorId,
+    cronIntervalSeconds,
+    startLedger,
+    port,
+    poolAlign,
+    keeper,
+    referral,
+    alerts,
+    warnings,
+  };
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "none";
+  }
+}
+
+/// Lines for the start log. No secret: a URL shows only its host.
+export function describeConfig(config: Config): string[] {
+  const { keeper, alerts, poolAlign } = config;
+  return [
+    `network ${config.network}, RPC host ${hostOf(config.rpcUrl)}, RPC timeout ${config.rpcTimeoutMs} ms`,
+    `vault ${config.vaultId}, base asset ${config.baseAssetId}, ` +
+      `start ledger ${config.startLedger ?? "not set"}, cycle every ${config.cronIntervalSeconds} s`,
+    `keeper ${keeper.enabled ? "on" : "off"}, keeper vault ${keeper.vaultId}, ` +
+      `router ${keeper.routerId || "not set"}, operator ${keeper.operatorPublicKey || "not set"}, ` +
+      `signing key ${keeper.operatorSecret ? "set" : "not set"}, engine host ${hostOf(keeper.engineUrl)}`,
+    `pool alignment ${poolAlign.enabled ? "on" : "off"}, alert label ${alerts.label}, ` +
+      `Telegram ${alerts.telegramBotToken && alerts.telegramChatId ? "set" : "not set"}, ` +
+      `webhook ${alerts.webhookUrl ? "set" : "not set"}`,
+  ];
+}

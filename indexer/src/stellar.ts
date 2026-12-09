@@ -13,6 +13,7 @@ import { config } from "./config.js";
 
 export const server = new rpc.Server(config.rpcUrl, {
   allowHttp: config.rpcUrl.startsWith("http://"),
+  timeout: config.rpcTimeoutMs,
 });
 
 // Ephemeral source account used only to *simulate* read-only calls.
@@ -163,7 +164,18 @@ async function invokeOnce(
   const prepared = rpc.assembleTransaction(tx, sim).build();
   prepared.sign(keypair);
 
-  const sent = await server.sendTransaction(prepared);
+  // A send with no answer can still reach the network, so it is not a rejection.
+  let sent: Awaited<ReturnType<typeof server.sendTransaction>>;
+  try {
+    sent = await server.sendTransaction(prepared);
+  } catch (e) {
+    throw new ContractCallError(
+      `sent, but the RPC gave no answer: ${(e as Error).message}`,
+      null,
+      true,
+      Buffer.from(prepared.hash()).toString("hex")
+    );
+  }
   if (sent.status === "ERROR") {
     throw new ContractCallError(`send ${method} failed`, null, false, sent.hash);
   }

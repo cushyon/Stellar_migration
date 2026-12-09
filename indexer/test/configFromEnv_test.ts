@@ -1,0 +1,593 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { parse } from "dotenv";
+import { Keypair, Networks, StrKey } from "@stellar/stellar-sdk";
+import { ConfigError, assertSafeUrl, describeConfig, loadConfig } from "../src/configFromEnv.js";
+
+// The public testnet ids of `.env.example`.
+const TESTNET_VAULT = "CAT5JPUQQAM6QBAHVTJX642S5UN3DFS5BGF3INQCNIU4OBEW4Y33FRTP";
+const TESTNET_XLM = "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
+
+// A valid contract id that no contract has.
+const fakeContract = (byte: number) => StrKey.encodeContract(Buffer.alloc(32, byte));
+
+type Env = Record<string, string | undefined>;
+
+function testnetEnv(extra: Env = {}): Env {
+  return {
+    STELLAR_NETWORK: "testnet",
+    DATABASE_URL: "postgresql://user@localhost:5432/cushion_indexer",
+    VAULT_CONTRACT_ID: TESTNET_VAULT,
+    BASE_ASSET_ID: TESTNET_XLM,
+    ...extra,
+  };
+}
+
+// Test values only. They are not values for a deployment.
+function mainnetEnv(extra: Env = {}): Env {
+  return {
+    STELLAR_NETWORK: "mainnet",
+    DATABASE_URL: "postgresql://user@db.example.invalid:5432/cushion_mainnet",
+    SOROBAN_RPC_URL: "https://rpc.example.invalid/some-key",
+    VAULT_CONTRACT_ID: fakeContract(1),
+    BASE_ASSET_ID: fakeContract(2),
+    START_LEDGER: "1000",
+    STRATEGY_ENGINE_URL: "https://engine.example.invalid",
+    CRON_INTERVAL_SECONDS: "30",
+    KEEPER_DRIFT_BPS: "1",
+    KEEPER_SLIPPAGE_BPS: "2",
+    KEEPER_DEADLINE_SECONDS: "3",
+    KEEPER_REJECT_BACKOFF_SECONDS: "4",
+    KEEPER_FEE_STROOPS: "5",
+    KEEPER_CUSHION_ALERT_PCT: "0.5",
+    REFERRAL_REFERRER_SHARE_BPS: "6",
+    ALERT_WEBHOOK_URL: "https://hooks.example.invalid/some-key",
+    ...extra,
+  };
+}
+
+function problemsOf(env: Env): readonly string[] {
+  try {
+    loadConfig(env);
+  } catch (e) {
+    assert.ok(e instanceof ConfigError, `expected a ConfigError, got ${String(e)}`);
+    return e.problems;
+  }
+  assert.fail("loadConfig accepted the environment");
+}
+
+const mentions = (problems: readonly string[], name: string) => problems.filter((p) => p.includes(name));
+
+describe("testnet", () => {
+  test("the smallest environment loads with the values of before", () => {
+    const config = loadConfig(testnetEnv());
+    assert.equal(config.network, "testnet");
+    assert.equal(config.networkPassphrase, "Test SDF Network ; September 2015");
+    assert.equal(config.rpcUrl, "https://soroban-testnet.stellar.org");
+    assert.equal(config.vaultId, TESTNET_VAULT);
+    assert.equal(config.baseAssetId, TESTNET_XLM);
+    assert.equal(config.reflectorId, "");
+    assert.equal(config.cronIntervalSeconds, 30);
+    assert.equal(config.startLedger, undefined);
+    assert.equal(config.port, 8080);
+    assert.deepEqual(config.poolAlign, {
+      enabled: false,
+      routerId: "",
+      toleranceBps: 20,
+      feeBps: 30,
+      slippageBps: 200,
+      baseReserveKept: 500000000,
+      minAmountIn: 10000000,
+      faucetUrl: "https://api.soroswap.finance/api/faucet",
+    });
+    assert.deepEqual(config.keeper, {
+      enabled: false,
+      vaultId: TESTNET_VAULT,
+      riskyAssetId: "",
+      routerId: "",
+      engineUrl: "http://localhost:8000",
+      engineHttpHosts: [],
+      engineTimeoutMs: 15000,
+      operatorSecret: "",
+      operatorPublicKey: "",
+      driftBps: 100,
+      slippageBps: 50,
+      deadlineSeconds: 120,
+      rejectBackoffSeconds: 300,
+      unconfirmedAlertHours: 24,
+      confirmTimeoutMs: 60000,
+      feeStroops: "1000000",
+      cushionAlertPct: 0.05,
+    });
+    assert.deepEqual(config.referral, { referrerShareBps: 2000 });
+    assert.equal(config.alerts.timeoutMs, 8000);
+    assert.equal(config.alerts.repeatMinutes, 60);
+  });
+
+  test("the RPC request has a time limit of 15000 ms, and 0 (no limit) is not accepted", () => {
+    assert.equal(loadConfig(testnetEnv()).rpcTimeoutMs, 15000);
+    assert.equal(loadConfig(testnetEnv({ RPC_TIMEOUT_MS: "4000" })).rpcTimeoutMs, 4000);
+    assert.equal(loadConfig(testnetEnv({ RPC_TIMEOUT_MS: "0" })).rpcTimeoutMs, 15000);
+    assert.equal(mentions(problemsOf(mainnetEnv({ RPC_TIMEOUT_MS: "0" })), "RPC_TIMEOUT_MS").length, 1);
+  });
+
+  test("the alert label names the network when ALERT_LABEL has no value", () => {
+    assert.equal(loadConfig(testnetEnv()).alerts.label, "cushion-testnet");
+    assert.equal(loadConfig(mainnetEnv()).alerts.label, "cushion-mainnet");
+    assert.equal(loadConfig(testnetEnv({ ALERT_LABEL: "my-label" })).alerts.label, "my-label");
+  });
+
+  test("an empty KEEPER_VAULT_ID falls back to VAULT_CONTRACT_ID", () => {
+    assert.equal(loadConfig(testnetEnv({ KEEPER_VAULT_ID: "" })).keeper.vaultId, TESTNET_VAULT);
+    assert.equal(loadConfig(testnetEnv({ KEEPER_VAULT_ID: "   " })).keeper.vaultId, TESTNET_VAULT);
+    assert.equal(loadConfig(testnetEnv({ KEEPER_VAULT_ID: fakeContract(9) })).keeper.vaultId, fakeContract(9));
+  });
+
+  test("an empty value is no value, so the default applies", () => {
+    const config = loadConfig(testnetEnv({ KEEPER_DRIFT_BPS: "", START_LEDGER: "", SOROBAN_RPC_URL: "" }));
+    assert.equal(config.keeper.driftBps, 100);
+    assert.equal(config.startLedger, undefined);
+    assert.equal(config.rpcUrl, "https://soroban-testnet.stellar.org");
+  });
+
+  test("an empty SOROSWAP_FAUCET_URL keeps the faucet off, as before", () => {
+    assert.equal(loadConfig(testnetEnv({ SOROSWAP_FAUCET_URL: "" })).poolAlign.faucetUrl, "");
+  });
+
+  test("the pool alignment can run", () => {
+    const config = loadConfig(testnetEnv({ TESTNET_POOL_ALIGN: "TRUE", SOROSWAP_ROUTER_ID: fakeContract(7) }));
+    assert.equal(config.poolAlign.enabled, true);
+    assert.equal(config.poolAlign.routerId, fakeContract(7));
+  });
+
+  test("http:// on a public host gives a warning and does not stop the start", () => {
+    const config = loadConfig(
+      testnetEnv({
+        SOROBAN_RPC_URL: "http://rpc.example.invalid",
+        STRATEGY_ENGINE_URL: "http://engine.example.invalid:8000",
+      })
+    );
+    assert.equal(mentions(config.warnings, "SOROBAN_RPC_URL").length, 1);
+    assert.equal(mentions(config.warnings, "STRATEGY_ENGINE_URL").length, 1);
+  });
+
+  test("no alert channel gives a warning", () => {
+    assert.equal(mentions(loadConfig(testnetEnv()).warnings, "No alert channel").length, 1);
+    const withChannel = loadConfig(testnetEnv({ ALERT_TELEGRAM_BOT_TOKEN: "token", ALERT_TELEGRAM_CHAT_ID: "1" }));
+    assert.deepEqual(withChannel.warnings, []);
+  });
+
+  test("a keeper that is on with no key or no router gives a warning, as it skips its cycles", () => {
+    const config = loadConfig(testnetEnv({ KEEPER_ENABLED: "true" }));
+    assert.equal(mentions(config.warnings, "KEEPER_OPERATOR_SECRET").length, 1);
+    assert.equal(mentions(config.warnings, "KEEPER_ROUTER_ID").length, 1);
+  });
+});
+
+describe("STELLAR_NETWORK", () => {
+  test("with no value the service runs with the testnet rules and says so", () => {
+    const config = loadConfig(testnetEnv({ STELLAR_NETWORK: undefined }));
+    assert.equal(config.network, "testnet");
+    assert.equal(config.networkPassphrase, Networks.TESTNET);
+    assert.equal(mentions(config.warnings, "STELLAR_NETWORK has no value").length, 1);
+    assert.equal(mentions(loadConfig(testnetEnv()).warnings, "STELLAR_NETWORK").length, 0);
+  });
+
+  test("with no value, the passphrase of mainnet stops the start", () => {
+    const problems = problemsOf(testnetEnv({ STELLAR_NETWORK: undefined, NETWORK_PASSPHRASE: Networks.PUBLIC }));
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /^NETWORK_PASSPHRASE is not the passphrase of testnet/);
+  });
+
+  test("only testnet and mainnet are accepted", () => {
+    for (const value of ["public", "pubnet", "futurenet", "main net"]) {
+      assert.equal(mentions(problemsOf(testnetEnv({ STELLAR_NETWORK: value })), "STELLAR_NETWORK").length, 1);
+    }
+    assert.equal(loadConfig(testnetEnv({ STELLAR_NETWORK: " Testnet " })).network, "testnet");
+  });
+
+  test("NETWORK_PASSPHRASE can stay when it is the passphrase of the network", () => {
+    assert.equal(
+      loadConfig(testnetEnv({ NETWORK_PASSPHRASE: Networks.TESTNET })).networkPassphrase,
+      Networks.TESTNET
+    );
+    assert.equal(
+      loadConfig(mainnetEnv({ NETWORK_PASSPHRASE: Networks.PUBLIC })).networkPassphrase,
+      Networks.PUBLIC
+    );
+  });
+});
+
+describe("mainnet", () => {
+  test("a complete environment loads, with the passphrase of the SDK", () => {
+    const config = loadConfig(mainnetEnv());
+    assert.equal(config.network, "mainnet");
+    assert.equal(config.networkPassphrase, "Public Global Stellar Network ; September 2015");
+    assert.equal(config.startLedger, 1000);
+    assert.equal(config.keeper.feeStroops, "5");
+    assert.equal(config.poolAlign.enabled, false);
+    assert.equal(config.poolAlign.faucetUrl, "");
+    assert.deepEqual(config.warnings, []);
+  });
+
+  test("no RPC URL is refused: the testnet default does not apply", () => {
+    const problems = problemsOf(mainnetEnv({ SOROBAN_RPC_URL: undefined }));
+    assert.deepEqual(problems, ["SOROBAN_RPC_URL has no value. On mainnet it has no default."]);
+  });
+
+  test("the testnet passphrase is refused", () => {
+    const problems = problemsOf(mainnetEnv({ NETWORK_PASSPHRASE: Networks.TESTNET }));
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /^NETWORK_PASSPHRASE is not the passphrase of mainnet/);
+  });
+
+  test("the pool alignment is refused", () => {
+    const problems = problemsOf(mainnetEnv({ TESTNET_POOL_ALIGN: "true" }));
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /^TESTNET_POOL_ALIGN is true/);
+  });
+
+  test("http:// on a public host is refused", () => {
+    assert.equal(
+      mentions(problemsOf(mainnetEnv({ SOROBAN_RPC_URL: "http://rpc.example.invalid" })), "SOROBAN_RPC_URL").length,
+      1
+    );
+    assert.equal(
+      mentions(problemsOf(mainnetEnv({ STRATEGY_ENGINE_URL: "http://engine.example.invalid" })), "STRATEGY_ENGINE_URL")
+        .length,
+      1
+    );
+    assert.equal(
+      mentions(problemsOf(mainnetEnv({ ALERT_WEBHOOK_URL: "http://hooks.example.invalid" })), "ALERT_WEBHOOK_URL")
+        .length,
+      1
+    );
+  });
+
+  test("http://localhost is accepted", () => {
+    for (const url of ["http://localhost:8000", "http://127.0.0.1:8000", "http://[::1]:8000"]) {
+      const config = loadConfig(mainnetEnv({ SOROBAN_RPC_URL: url, STRATEGY_ENGINE_URL: url }));
+      assert.equal(config.rpcUrl, url);
+      assert.equal(config.keeper.engineUrl, url);
+    }
+  });
+
+  test("STRATEGY_ENGINE_HTTP_HOSTS accepts one named private host, for the engine only", () => {
+    const privateUrl = "http://engine.internal:8000";
+    const config = loadConfig(
+      mainnetEnv({ STRATEGY_ENGINE_URL: privateUrl, STRATEGY_ENGINE_HTTP_HOSTS: "engine.internal" })
+    );
+    assert.equal(config.keeper.engineUrl, privateUrl);
+    assert.deepEqual(config.keeper.engineHttpHosts, ["engine.internal"]);
+
+    const problems = problemsOf(
+      mainnetEnv({ SOROBAN_RPC_URL: privateUrl, STRATEGY_ENGINE_HTTP_HOSTS: "engine.internal" })
+    );
+    assert.equal(mentions(problems, "SOROBAN_RPC_URL").length, 1);
+  });
+
+  test("a risk parameter with no value is refused, and the message names it", () => {
+    const params = [
+      "CRON_INTERVAL_SECONDS",
+      "KEEPER_DRIFT_BPS",
+      "KEEPER_SLIPPAGE_BPS",
+      "KEEPER_DEADLINE_SECONDS",
+      "KEEPER_REJECT_BACKOFF_SECONDS",
+      "KEEPER_FEE_STROOPS",
+      "KEEPER_CUSHION_ALERT_PCT",
+      "REFERRAL_REFERRER_SHARE_BPS",
+    ];
+    for (const name of params) {
+      const problems = problemsOf(mainnetEnv({ [name]: undefined }));
+      assert.deepEqual(problems, [`${name} has no value. On mainnet each risk parameter needs an explicit value.`]);
+    }
+    // An empty value is no value.
+    assert.equal(mentions(problemsOf(mainnetEnv({ KEEPER_DRIFT_BPS: "" })), "KEEPER_DRIFT_BPS").length, 1);
+  });
+
+  test("no START_LEDGER, no engine URL and no alert channel are refused", () => {
+    assert.equal(mentions(problemsOf(mainnetEnv({ START_LEDGER: undefined })), "START_LEDGER").length, 1);
+    assert.equal(
+      mentions(problemsOf(mainnetEnv({ STRATEGY_ENGINE_URL: undefined })), "STRATEGY_ENGINE_URL").length,
+      1
+    );
+    assert.equal(mentions(problemsOf(mainnetEnv({ ALERT_WEBHOOK_URL: undefined })), "No alert channel").length, 1);
+    // Half of the Telegram channel is not a channel.
+    const half = problemsOf(mainnetEnv({ ALERT_WEBHOOK_URL: undefined, ALERT_TELEGRAM_BOT_TOKEN: "token" }));
+    assert.equal(mentions(half, "No alert channel").length, 1);
+    assert.equal(mentions(half, "go together").length, 1);
+  });
+
+  test("a keeper that is on needs its key and its router", () => {
+    const problems = problemsOf(mainnetEnv({ KEEPER_ENABLED: "true" }));
+    assert.equal(mentions(problems, "KEEPER_OPERATOR_SECRET").length, 1);
+    assert.equal(mentions(problems, "KEEPER_ROUTER_ID").length, 1);
+  });
+
+  test("one error lists every problem", () => {
+    const problems = problemsOf({ STELLAR_NETWORK: "mainnet", TESTNET_POOL_ALIGN: "true" });
+    for (const name of [
+      "SOROBAN_RPC_URL",
+      "DATABASE_URL",
+      "VAULT_CONTRACT_ID",
+      "BASE_ASSET_ID",
+      "CRON_INTERVAL_SECONDS",
+      "START_LEDGER",
+      "TESTNET_POOL_ALIGN",
+      "STRATEGY_ENGINE_URL",
+      "KEEPER_FEE_STROOPS",
+      "KEEPER_DRIFT_BPS",
+      "KEEPER_SLIPPAGE_BPS",
+      "KEEPER_DEADLINE_SECONDS",
+      "KEEPER_REJECT_BACKOFF_SECONDS",
+      "KEEPER_CUSHION_ALERT_PCT",
+      "REFERRAL_REFERRER_SHARE_BPS",
+      "No alert channel",
+    ]) {
+      assert.equal(mentions(problems, name).length, 1, `one problem for ${name}`);
+    }
+    assert.equal(problems.length, 16);
+    const error = new ConfigError(problems);
+    assert.equal(error.message.split("\n").length, 17);
+    assert.match(error.message, /^The configuration is refused\. Problems: 16\.\n- /);
+  });
+});
+
+describe("formats, with the mainnet rules", () => {
+  test("the operator secret must be the secret of the operator public key", () => {
+    const operator = Keypair.random();
+    const other = Keypair.random();
+    const ok = loadConfig(
+      testnetEnv({ KEEPER_OPERATOR_SECRET: operator.secret(), KEEPER_OPERATOR_PUBLIC: operator.publicKey() })
+    );
+    assert.equal(ok.keeper.operatorPublicKey, operator.publicKey());
+
+    const problems = problemsOf(
+      mainnetEnv({ KEEPER_OPERATOR_SECRET: operator.secret(), KEEPER_OPERATOR_PUBLIC: other.publicKey() })
+    );
+    assert.deepEqual(problems, ["KEEPER_OPERATOR_SECRET is not the secret key of KEEPER_OPERATOR_PUBLIC."]);
+  });
+
+  test("a wrong key format is refused, and no message holds a secret", () => {
+    const operator = Keypair.random();
+    const notASecret = "S" + "A".repeat(55);
+    const problems = problemsOf(
+      mainnetEnv({
+        KEEPER_OPERATOR_SECRET: notASecret,
+        KEEPER_OPERATOR_PUBLIC: operator.secret(), // a secret in the wrong variable
+        DATABASE_URL: undefined,
+      })
+    );
+    assert.equal(mentions(problems, "KEEPER_OPERATOR_SECRET is not a secret key").length, 1);
+    assert.equal(mentions(problems, "KEEPER_OPERATOR_PUBLIC is not an account id").length, 1);
+    const all = new ConfigError(problems).message;
+    assert.ok(!all.includes(notASecret));
+    assert.ok(!all.includes(operator.secret()));
+  });
+
+  test("a contract id must be a contract id", () => {
+    const account = Keypair.random().publicKey();
+    for (const name of [
+      "VAULT_CONTRACT_ID",
+      "BASE_ASSET_ID",
+      "REFLECTOR_CONTRACT_ID",
+      "KEEPER_VAULT_ID",
+      "KEEPER_ROUTER_ID",
+      "KEEPER_RISKY_ASSET_ID",
+      "SOROSWAP_ROUTER_ID",
+    ]) {
+      assert.deepEqual(problemsOf(mainnetEnv({ [name]: account })), [
+        `${name} is not a contract id (an address that starts with C).`,
+      ]);
+    }
+  });
+
+  test("a number must be a number in its range", () => {
+    assert.deepEqual(problemsOf(mainnetEnv({ KEEPER_DRIFT_BPS: "abc" })), ["KEEPER_DRIFT_BPS is not a number."]);
+    assert.deepEqual(problemsOf(mainnetEnv({ KEEPER_SLIPPAGE_BPS: "10001" })), [
+      "KEEPER_SLIPPAGE_BPS must be 10000 or less.",
+    ]);
+    assert.deepEqual(problemsOf(mainnetEnv({ KEEPER_CUSHION_ALERT_PCT: "5" })), [
+      "KEEPER_CUSHION_ALERT_PCT must be 1 or less.",
+    ]);
+    assert.deepEqual(problemsOf(mainnetEnv({ KEEPER_DEADLINE_SECONDS: "1.5" })), [
+      "KEEPER_DEADLINE_SECONDS must be a whole number.",
+    ]);
+    assert.deepEqual(problemsOf(mainnetEnv({ REFERRAL_REFERRER_SHARE_BPS: "-1" })), [
+      "REFERRAL_REFERRER_SHARE_BPS must be 0 or more.",
+    ]);
+    assert.deepEqual(problemsOf(mainnetEnv({ KEEPER_FEE_STROOPS: "1e6" })), [
+      "KEEPER_FEE_STROOPS must be a whole number of stroops, 1 or more.",
+    ]);
+    assert.deepEqual(problemsOf(mainnetEnv({ PORT: "70000" })), ["PORT must be 65535 or less."]);
+  });
+
+  test("the cycle interval must give a valid cron expression", () => {
+    for (const seconds of ["5", "30", "59", "60", "120", "3540"]) {
+      assert.equal(loadConfig(testnetEnv({ CRON_INTERVAL_SECONDS: seconds })).cronIntervalSeconds, Number(seconds));
+    }
+    for (const seconds of ["0", "90", "3600", "2.5"]) {
+      assert.equal(
+        mentions(problemsOf(mainnetEnv({ CRON_INTERVAL_SECONDS: seconds })), "CRON_INTERVAL_SECONDS").length,
+        1
+      );
+    }
+  });
+
+  test("a flag must be true or false", () => {
+    assert.equal(loadConfig(testnetEnv({ KEEPER_ENABLED: "false" })).keeper.enabled, false);
+    assert.deepEqual(problemsOf(mainnetEnv({ KEEPER_ENABLED: "yes" })), ['KEEPER_ENABLED must be "true" or "false".']);
+    assert.deepEqual(problemsOf(mainnetEnv({ TESTNET_POOL_ALIGN: "1" })), [
+      'TESTNET_POOL_ALIGN must be "true" or "false".',
+    ]);
+  });
+
+  test("a URL must be an http or https URL, and no message holds it", () => {
+    const problems = problemsOf(mainnetEnv({ SOROBAN_RPC_URL: "ftp://rpc.example.invalid/secret-key" }));
+    assert.deepEqual(problems, ["SOROBAN_RPC_URL is not an http or https URL."]);
+    assert.deepEqual(problemsOf(mainnetEnv({ STRATEGY_ENGINE_URL: "engine" })), [
+      "STRATEGY_ENGINE_URL is not an http or https URL.",
+    ]);
+  });
+});
+
+describe("a fault on testnet", () => {
+  test("an environment with no STELLAR_NETWORK and a working keeper setup loads", () => {
+    const operator = Keypair.random();
+    const config = loadConfig({
+      DATABASE_URL: "postgresql://user@db.example.invalid:5432/cushion_testnet",
+      NETWORK_PASSPHRASE: Networks.TESTNET,
+      SOROBAN_RPC_URL: "https://soroban-testnet.stellar.org",
+      VAULT_CONTRACT_ID: TESTNET_VAULT,
+      BASE_ASSET_ID: TESTNET_XLM,
+      START_LEDGER: "5895834",
+      PORT: "8080",
+      KEEPER_ENABLED: "true",
+      KEEPER_ROUTER_ID: fakeContract(4),
+      KEEPER_OPERATOR_PUBLIC: operator.publicKey(),
+      KEEPER_OPERATOR_SECRET: operator.secret(),
+      STRATEGY_ENGINE_URL: "http://engine.private.invalid:8000",
+      TESTNET_POOL_ALIGN: "true",
+      SOROSWAP_ROUTER_ID: fakeContract(7),
+    });
+    assert.equal(config.network, "testnet");
+    assert.equal(config.keeper.enabled, true);
+    assert.equal(config.keeper.engineUrl, "http://engine.private.invalid:8000");
+    assert.equal(config.poolAlign.enabled, true);
+    assert.equal(config.startLedger, 5895834);
+    assert.equal(config.warnings.length, 3);
+    for (const name of ["STELLAR_NETWORK", "STRATEGY_ENGINE_URL", "No alert channel"]) {
+      assert.equal(mentions(config.warnings, name).length, 1, `one warning for ${name}`);
+    }
+  });
+
+  test("a wrong value gives a warning, and the start goes on", () => {
+    const account = Keypair.random().publicKey();
+    const config = loadConfig(
+      testnetEnv({
+        SOROBAN_RPC_URL: "ftp://rpc.example.invalid",
+        RPC_TIMEOUT_MS: "0",
+        CRON_INTERVAL_SECONDS: "90",
+        START_LEDGER: "abc",
+        KEEPER_ENABLED: "yes",
+        KEEPER_RISKY_ASSET_ID: account,
+        KEEPER_DRIFT_BPS: "abc",
+        KEEPER_SLIPPAGE_BPS: "10001",
+        KEEPER_FEE_STROOPS: "1e6",
+        KEEPER_OPERATOR_PUBLIC: account,
+        KEEPER_OPERATOR_SECRET: Keypair.random().secret(),
+        ALERT_WEBHOOK_URL: "https://hooks.example.invalid/some-key",
+      })
+    );
+    assert.equal(config.rpcUrl, "ftp://rpc.example.invalid");
+    assert.equal(config.rpcTimeoutMs, 15000);
+    assert.equal(config.cronIntervalSeconds, 90);
+    assert.equal(config.startLedger, undefined);
+    assert.equal(config.keeper.enabled, false);
+    assert.equal(config.keeper.riskyAssetId, account);
+    assert.equal(config.keeper.driftBps, 100);
+    assert.equal(config.keeper.slippageBps, 50);
+    assert.equal(config.keeper.feeStroops, "1000000");
+    const names = [
+      "SOROBAN_RPC_URL",
+      "RPC_TIMEOUT_MS",
+      "CRON_INTERVAL_SECONDS",
+      "START_LEDGER",
+      "KEEPER_ENABLED",
+      "KEEPER_RISKY_ASSET_ID",
+      "KEEPER_DRIFT_BPS",
+      "KEEPER_SLIPPAGE_BPS",
+      "KEEPER_FEE_STROOPS",
+      "KEEPER_OPERATOR_SECRET is not the secret key",
+    ];
+    for (const name of names) assert.equal(mentions(config.warnings, name).length, 1, `one warning for ${name}`);
+    assert.equal(config.warnings.length, names.length);
+  });
+
+  test("a required value that is missing stops the start, as before", () => {
+    const problems = problemsOf(testnetEnv({ DATABASE_URL: undefined, VAULT_CONTRACT_ID: "", BASE_ASSET_ID: undefined }));
+    assert.deepEqual(problems, [
+      "DATABASE_URL has no value.",
+      "VAULT_CONTRACT_ID has no value.",
+      "BASE_ASSET_ID has no value.",
+    ]);
+  });
+});
+
+describe("assertSafeUrl", () => {
+  test("https and local http pass", () => {
+    assertSafeUrl("X", "https://rpc.example.invalid/key");
+    assertSafeUrl("X", "http://localhost:8000");
+    assertSafeUrl("X", "http://127.0.0.1");
+    assertSafeUrl("X", "http://[::1]:8000/path");
+    assertSafeUrl("X", "http://Engine.Internal:8000", ["engine.internal"]);
+  });
+
+  test("http on another host, another scheme and a text that is not a URL are refused", () => {
+    assert.throws(() => assertSafeUrl("X", "http://rpc.example.invalid/key"), /^Error: X uses http:\/\//);
+    assert.throws(() => assertSafeUrl("X", "http://localhost.example.invalid"), /^Error: X uses http:\/\//);
+    assert.throws(() => assertSafeUrl("X", "ws://localhost:8000"), /^Error: X must start with https/);
+    assert.throws(() => assertSafeUrl("X", "not a url"), /^Error: X is not a URL\.$/);
+  });
+
+  test("the message does not hold the URL", () => {
+    assert.throws(
+      () => assertSafeUrl("X", "http://rpc.example.invalid/secret-key"),
+      (e: Error) => !e.message.includes("secret-key") && !e.message.includes("example")
+    );
+  });
+});
+
+describe("describeConfig", () => {
+  test("the start lines hold no secret and no URL path", () => {
+    const operator = Keypair.random();
+    const config = loadConfig(
+      mainnetEnv({
+        KEEPER_OPERATOR_SECRET: operator.secret(),
+        KEEPER_OPERATOR_PUBLIC: operator.publicKey(),
+        ALERT_TELEGRAM_BOT_TOKEN: "telegram-token",
+        ALERT_TELEGRAM_CHAT_ID: "42",
+      })
+    );
+    const lines = describeConfig(config).join("\n");
+    assert.ok(lines.includes("network mainnet"));
+    assert.ok(lines.includes("RPC host rpc.example.invalid"));
+    assert.ok(lines.includes(operator.publicKey()));
+    for (const secret of [operator.secret(), "some-key", "telegram-token", "postgresql://", "db.example.invalid"]) {
+      assert.ok(!lines.includes(secret), `the start lines must not hold ${secret}`);
+    }
+  });
+});
+
+describe("the example files", () => {
+  const example = (name: string): Env => parse(readFileSync(new URL(`../${name}`, import.meta.url)));
+
+  test(".env.example loads as it is, on testnet", () => {
+    const config = loadConfig(example(".env.example"));
+    assert.equal(config.network, "testnet");
+    assert.equal(config.vaultId, TESTNET_VAULT);
+    assert.equal(config.keeper.enabled, false);
+  });
+
+  test(".env.mainnet.example is refused as it is, because it holds no id and no risk value", () => {
+    const problems = problemsOf(example(".env.mainnet.example"));
+    for (const name of ["DATABASE_URL", "SOROBAN_RPC_URL", "VAULT_CONTRACT_ID", "BASE_ASSET_ID", "START_LEDGER"]) {
+      assert.equal(mentions(problems, name).length, 1, `one problem for ${name}`);
+    }
+  });
+
+  test(".env.mainnet.example names every variable that mainnet needs", () => {
+    const file = example(".env.mainnet.example");
+    assert.equal(file.STELLAR_NETWORK, "mainnet");
+    // Fill only the variables that the file names.
+    const filled: Env = { ...file };
+    const samples = mainnetEnv({ REFLECTOR_CONTRACT_ID: fakeContract(3), KEEPER_ROUTER_ID: fakeContract(4) });
+    for (const [name, value] of Object.entries(file)) {
+      if (value === "" && samples[name] !== undefined) filled[name] = samples[name];
+    }
+    const config = loadConfig(filled);
+    assert.equal(config.network, "mainnet");
+    assert.equal(config.poolAlign.enabled, false);
+  });
+});

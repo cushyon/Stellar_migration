@@ -54,12 +54,20 @@ export async function notifyAlerts(vault: string, alerts: Alert[], log?: Log): P
   }
 }
 
+/// One line with no alert state. It needs no database.
+export async function sendAlertLine(text: string, log?: Log): Promise<void> {
+  log?.warn(`[alert] ${text}`);
+  await deliver(`[${config.alerts.label}] ${text}`, undefined, log);
+}
+
+async function send(text: string, vault: string, log?: Log): Promise<void> {
+  log?.warn(`[alert] ${text}`);
+  await deliver(`[${config.alerts.label}] ${text} (vault ${vault.slice(0, 6)}...)`, vault, log);
+}
+
 /// Send one line to every channel that is configured. Each channel is tried on
 /// its own, so one broken channel does not hide the other.
-async function send(text: string, vault: string, log?: Log): Promise<void> {
-  const line = `[${config.alerts.label}] ${text} (vault ${vault.slice(0, 6)}...)`;
-  log?.warn(`[alert] ${text}`);
-
+async function deliver(line: string, vault: string | undefined, log?: Log): Promise<void> {
   const { telegramBotToken, telegramChatId, webhookUrl, timeoutMs } = config.alerts;
 
   if (telegramBotToken && telegramChatId) {
