@@ -178,7 +178,10 @@ export async function userPositions(prisma: PrismaClient, address: string) {
       // Cost basis = net assets contributed, from the indexed events:
       // deposits credit the share receiver (topic[2]), withdrawals debit the
       // owner (topic[1]). Share transfers between wallets are not attributed
-      // (out of scope for now).
+      // (out of scope for now). On vault v4 the deposit event carries the gross
+      // assets, the entry fee included: that is the amount that left the wallet,
+      // so the fee counts in the cost of the holder. A `redeem_in_kind` withdraw
+      // event carries the value of the burned shares at the oracle price.
       const events = await prisma.stellarEvent.findMany({
         where: { contractId: r.vault, type: { in: ["deposit", "withdraw"] }, topic: { array_contains: [address] } },
         select: { type: true, topic: true, data: true },

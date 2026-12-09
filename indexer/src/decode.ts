@@ -10,9 +10,11 @@ export function toNative(v: unknown): unknown {
 }
 
 /// BigInt to string, at any depth, so a decoded value can go in a `Json` column
-/// (i128 and u64 arrive as BigInt).
+/// (i128 and u64 arrive as BigInt). Bytes (BytesN, as the wasm hash of `upgraded`)
+/// become hex.
 export function jsonSafe(v: unknown): unknown {
   if (typeof v === "bigint") return v.toString();
+  if (v instanceof Uint8Array) return Buffer.from(v).toString("hex");
   if (Array.isArray(v)) return v.map(jsonSafe);
   if (v && typeof v === "object") {
     return Object.fromEntries(
@@ -76,7 +78,8 @@ export function shareDeltas(ev: DecodedEvent): ShareDelta[] {
   const vault = ev.contractId;
   switch (ev.type) {
     case "deposit": {
-      // topics [deposit, from, receiver], data [assets, shares]
+      // topics [deposit, from, receiver], data [assets, shares]. Only the shares count here.
+      // On vault v4 `assets` is gross: the entry fee stays in the vault.
       const receiver = String(t[2]);
       return [{ vault, address: receiver, delta: BigInt(d[1]) }];
     }

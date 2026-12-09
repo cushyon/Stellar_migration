@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import type { PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import type { ApiErrorCode } from "./apiGuards.js";
 import { errorSummary } from "./cycle.js";
 import { publicRewardStatus } from "./referralRewards.js";
@@ -234,7 +234,7 @@ export async function claimReferral(
         referrer: owner.address,
         code,
         message,
-        signature: input.signature,
+        signature: input.signature.trim(),
       },
     });
   } catch (e: any) {
@@ -315,44 +315,157 @@ function shareDelta(type: string, topic: unknown[], data: unknown, address: stri
   return delta;
 }
 
-/// The public referral log of a vault: each signed claim, and each reward with the inputs
-/// of its amount, so that a reviewer can check them with public chain data only.
-/// It serves only what a claim made public: the signed text and its signature, the wallet,
-/// the code and its owner, and onchain facts (the deposit, the fee event, the payout).
-export async function referralLog(prisma: PrismaClient, vault: string, referrerShareBps: number, network: string) {
-  const claims = await prisma.referral.findMany({ where: { vault }, orderBy: [{ claimedAt: "asc" }, { referee: "asc" }] });
-  const rewards = await prisma.referralReward.findMany({ where: { vault }, orderBy: { id: "asc" } });
-  const feeEvents = await prisma.stellarEvent.findMany({
-    where: { id: { in: [...new Set(rewards.map((r) => r.feeEventId))] } },
-  });
-  const feeById = new Map(feeEvents.map((ev) => [ev.id, ev]));
-  const referees = [...new Set(rewards.map((r) => r.referee))];
-  const moves = referees.length
-    ? await prisma.stellarEvent.findMany({
-        where: { contractId: vault, type: { in: SHARE_EVENTS }, OR: referees.map((r) => ({ topic: { array_contains: [r] } })) },
-        orderBy: { id: "asc" },
-        select: { id: true, type: true, topic: true, data: true },
-      })
-    : [];
+/// The three lists of the log, in this order. A page continues where the cursor stops.
+const SECTIONS = ["claims", "rewards", "payouts"] as const;
+export const REFERRAL_LOG_MAX_PAGE = 500;
 
-  const rows = [];
+interface LogCursor {
+  section: number;
+  /// The last referee (claims) or the last id (rewards, payouts) of the page before.
+  after: string | number | null;
+}
+
+export function encodeLogCursor(cursor: LogCursor): string {
+  return Buffer.from(JSON.stringify([cursor.section, cursor.after])).toString("base64url");
+}
+
+/// Null for a cursor that this service did not write.
+export function decodeLogCursor(text: string): LogCursor | null {
+  try {
+    const value = JSON.parse(Buffer.from(text, "base64url").toString("utf8"));
+    if (!Array.isArray(value) || value.length !== 2) return null;
+    const [section, after] = value;
+    if (!Number.isInteger(section) || section < 0 || section >= SECTIONS.length) return null;
+    if (after === null) return { section, after };
+    if (section === 0 && typeof after === "string" && after.length <= 64) return { section, after };
+    if (section > 0 && Number.isInteger(after) && after >= 0) return { section, after };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/// The inputs of the rewards from before the input columns, computed as bundle 11a did: the shares of
+/// the referee from the stored events before the fee event, and the supply of the last snapshot at
+/// or before the fee ledger. Three queries for the whole page.
+async function computedInputs(
+  prisma: PrismaClient,
+  vault: string,
+  rewards: { id: number; referee: string; feeEventId: string }[],
+  feeLedger: Map<string, number>
+): Promise<Map<number, { refereeShares: string; supply: string | null; supplyLedger: number | null }>> {
+  const result = new Map<number, { refereeShares: string; supply: string | null; supplyLedger: number | null }>();
+  if (rewards.length === 0) return result;
+  const referees = [...new Set(rewards.map((r) => r.referee))];
+  const moves = await prisma.stellarEvent.findMany({
+    where: { contractId: vault, type: { in: SHARE_EVENTS }, OR: referees.map((r) => ({ topic: { array_contains: [r] } })) },
+    orderBy: { id: "asc" },
+    select: { id: true, type: true, topic: true, data: true },
+  });
+  const ledgers = [...new Set(rewards.map((r) => feeLedger.get(r.feeEventId)).filter((l): l is number => l !== undefined))];
+  const snapshots = ledgers.length
+    ? await prisma.$queryRaw<{ at: number; ledger: number; total_shares: Prisma.Decimal }[]>`
+        SELECT l.at, s.ledger, s.total_shares
+        FROM unnest(${ledgers}::int[]) AS l(at)
+        JOIN LATERAL (
+          SELECT ledger, total_shares FROM vault_snapshot
+          WHERE contract_id = ${vault} AND ledger <= l.at
+          ORDER BY ledger DESC LIMIT 1
+        ) s ON true`
+    : [];
+  const snapshotAt = new Map(snapshots.map((row) => [Number(row.at), row]));
   for (const reward of rewards) {
-    const fee = feeById.get(reward.feeEventId);
-    const values = Array.isArray(fee?.data) ? (fee!.data as unknown[]).map(String) : [];
-    // The holding of the referee before the fee event, from the stored events (ids sort in chain order).
     let refereeShares = 0n;
     for (const move of moves) {
       if (move.id >= reward.feeEventId) break;
       refereeShares += shareDelta(move.type, move.topic as unknown[], move.data, reward.referee);
     }
-    const snapshot = fee
-      ? await prisma.vaultSnapshot.findFirst({
-          where: { contractId: vault, ledger: { lte: fee.ledger } },
-          orderBy: { ledger: "desc" },
-          select: { ledger: true, totalShares: true },
-        })
-      : null;
-    rows.push({
+    const ledger = feeLedger.get(reward.feeEventId);
+    const snapshot = ledger === undefined ? undefined : snapshotAt.get(ledger);
+    result.set(reward.id, {
+      refereeShares: refereeShares.toString(),
+      supply: snapshot ? new Prisma.Decimal(snapshot.total_shares).toFixed(0) : null,
+      supplyLedger: snapshot ? Number(snapshot.ledger) : null,
+    });
+  }
+  return result;
+}
+
+/// The public referral log of a vault: each signed claim, each reward with the inputs of its
+/// amount, and each payout batch, so that a reviewer can check them with public chain data only.
+/// It serves only what a claim made public: the signed text and its signature, the wallet,
+/// the code and its owner, and onchain facts (the deposit, the fee event, the payout).
+/// One page holds at most `limit` rows of the three lists, in the order claims, rewards, payouts.
+/// `next` is the cursor of the next page, or null after the last row.
+export async function referralLog(
+  prisma: PrismaClient,
+  vault: string,
+  referrerShareBps: number,
+  network: string,
+  page: { limit: number; cursor?: LogCursor } = { limit: REFERRAL_LOG_MAX_PAGE }
+) {
+  const limit = Math.max(1, Math.min(page.limit, REFERRAL_LOG_MAX_PAGE));
+  const start = page.cursor ?? { section: 0, after: null };
+  let left = limit;
+  let next: LogCursor | null = null;
+
+  const claimRows: Awaited<ReturnType<typeof prisma.referral.findMany>> = [];
+  const rewardRows: Awaited<ReturnType<typeof prisma.referralReward.findMany>> = [];
+  const payoutRows: Awaited<ReturnType<typeof prisma.referralPayout.findMany>> = [];
+  for (let section = start.section; section < SECTIONS.length && left > 0; section++) {
+    const after = section === start.section ? start.after : null;
+    let got: { key: string | number }[];
+    if (section === 0) {
+      const rows = await prisma.referral.findMany({
+        where: { vault, ...(typeof after === "string" ? { referee: { gt: after } } : {}) },
+        orderBy: { referee: "asc" },
+        take: left + 1,
+      });
+      claimRows.push(...rows.slice(0, left));
+      got = rows.map((row) => ({ key: row.referee }));
+    } else if (section === 1) {
+      const rows = await prisma.referralReward.findMany({
+        where: { vault, ...(typeof after === "number" ? { id: { gt: after } } : {}) },
+        orderBy: { id: "asc" },
+        take: left + 1,
+      });
+      rewardRows.push(...rows.slice(0, left));
+      got = rows.map((row) => ({ key: row.id }));
+    } else {
+      const rows = await prisma.referralPayout.findMany({
+        where: { vault, ...(typeof after === "number" ? { id: { gt: after } } : {}) },
+        orderBy: { id: "asc" },
+        take: left + 1,
+      });
+      payoutRows.push(...rows.slice(0, left));
+      got = rows.map((row) => ({ key: row.id }));
+    }
+    if (got.length > left) {
+      next = { section, after: got[left - 1].key };
+      left = 0;
+    } else {
+      left -= got.length;
+      // A full page that ends with its section continues with the next section.
+      if (left === 0 && section + 1 < SECTIONS.length) next = { section: section + 1, after: null };
+    }
+  }
+
+  const feeEvents = rewardRows.length
+    ? await prisma.stellarEvent.findMany({
+        where: { id: { in: [...new Set(rewardRows.map((r) => r.feeEventId))] } },
+        select: { id: true, ledger: true, txHash: true, data: true },
+      })
+    : [];
+  const feeById = new Map(feeEvents.map((ev) => [ev.id, ev]));
+  const missing = rewardRows.filter((r) => r.refereeShares === null || r.supply === null);
+  const computed = await computedInputs(prisma, vault, missing, new Map(feeEvents.map((ev) => [ev.id, ev.ledger])));
+
+  const rewards = rewardRows.map((reward) => {
+    const fee = feeById.get(reward.feeEventId);
+    const values = Array.isArray(fee?.data) ? (fee!.data as unknown[]).map(String) : [];
+    const stored = reward.refereeShares !== null && reward.supply !== null;
+    const old = computed.get(reward.id);
+    return {
       id: reward.id,
       referee: reward.referee,
       referrer: reward.referrer,
@@ -362,20 +475,26 @@ export async function referralLog(prisma: PrismaClient, vault: string, referrerS
       mgmtFee: values[0] ?? null,
       perfFee: values[1] ?? null,
       mintedShares: values[2] ?? null,
-      refereeShares: refereeShares.toString(),
-      // `total_supply` that the snapshot read onchain at its ledger, the last one at or before the fee event.
-      supply: snapshot ? snapshot.totalShares.toString() : null,
-      supplyLedger: snapshot?.ledger ?? null,
+      // `stored`: the values that the ingest used. `computed`: a row from before the input
+      // columns; the values come from the stored events and snapshots when the log is read.
+      inputs: stored ? "stored" : "computed",
+      refereeShares: stored ? reward.refereeShares!.toFixed(0) : (old?.refereeShares ?? "0"),
+      // The sum of the stored positions before the fee event, with a null `supplyLedger`.
+      // An older row can hold the onchain `total_supply` of the snapshot at `supplyLedger`.
+      supply: stored ? reward.supply!.toFixed(0) : (old?.supply ?? null),
+      supplyLedger: stored ? reward.supplyLedger : (old?.supplyLedger ?? null),
+      shareBps: reward.shareBps ?? null,
       shares: reward.shares.toString(),
       status: publicRewardStatus(reward.status),
+      payoutId: reward.payoutId,
       payoutTx: reward.payoutTx,
-    });
-  }
+    };
+  });
   return {
     vault,
     network,
     referrerShareBps,
-    claims: claims.map((c) => ({
+    claims: claimRows.map((c) => ({
       referee: c.referee,
       referrer: c.referrer,
       code: c.code,
@@ -384,6 +503,17 @@ export async function referralLog(prisma: PrismaClient, vault: string, referrerS
       depositTx: c.depositTx,
       depositLedger: c.ledger,
     })),
-    rewards: rows,
+    rewards,
+    payouts: payoutRows.map((p) => ({
+      id: p.id,
+      referrer: p.referrer,
+      payer: p.payer,
+      shares: p.shares.toFixed(0),
+      rewardIds: p.rewardIds,
+      txHash: p.txHash,
+      status: p.status,
+      ledger: p.ledger,
+    })),
+    next: next ? encodeLogCursor(next) : null,
   };
 }

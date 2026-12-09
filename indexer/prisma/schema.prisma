@@ -132,8 +132,9 @@ model StrategyRun {
   id         Int      @id @default(autoincrement())
   vault      String
   ts         DateTime @default(now())
-  action     String // hold | buy_risky | sell_risky
-  status     String // skipped | submitted | rejected | unknown
+  action     String // hold | buy_risky | sell_risky | record_stop
+  // skipped | submitted | rejected | unknown | dry_run | not_sent | expired
+  status     String
   targetRiskyPct Float?  @map("target_risky_pct")
   actualRiskyPct Float?  @map("actual_risky_pct")
   amountIn   Decimal? @db.Decimal(40, 0) @map("amount_in")
@@ -142,6 +143,10 @@ model StrategyRun {
   txHash     String?  @map("tx_hash")
   errorCode  Int?     @map("error_code")
   detail     String?
+  /// The transaction cannot reach a ledger after this time. Null on the rows of before.
+  validUntil  DateTime? @map("valid_until")
+  /// The latest ledger of the simulation before the send.
+  startLedger Int?      @map("start_ledger")
 
   @@index([vault, ts])
   @@map("strategy_run")
@@ -226,22 +231,61 @@ model Referral {
 }
 
 /// The referrer's share of one performance fee event, in vault shares.
-/// Pending until the treasury pays it and writes the payout hash. `review`:
-/// the positions were not proven when the fee event arrived, so a person checks the amount.
+/// `pending` until a payout batch takes it (`sending`), then `paid` with the payout hash.
+/// `review`: the positions were not proven when the fee event arrived. It goes to
+/// `pending` only by the release rule (`released_at`, `release_reason`). No payout takes it.
+/// The input columns are null for the rows from before them.
 model ReferralReward {
-  id         Int      @id @default(autoincrement())
-  vault      String
-  feeEventId String   @map("fee_event_id")
-  referrer   String
-  referee    String
-  shares     Decimal  @db.Decimal(40, 0)
-  status     String   @default("pending") // pending | paid | review
-  payoutTx   String?  @map("payout_tx")
-  ts         DateTime
+  id            Int       @id @default(autoincrement())
+  vault         String
+  feeEventId    String    @map("fee_event_id")
+  referrer      String
+  referee       String
+  shares        Decimal   @db.Decimal(40, 0)
+  status        String    @default("pending") // pending | review | sending | paid
+  payoutTx      String?   @map("payout_tx")
+  ts            DateTime
+  /// The inputs of the amount: the stored position of the referee and the share supply.
+  refereeShares Decimal?  @map("referee_shares") @db.Decimal(40, 0)
+  supply        Decimal?  @db.Decimal(40, 0)
+  /// The ledger of the snapshot that gave the supply. Null: the sum of the positions gave it.
+  supplyLedger  Int?      @map("supply_ledger")
+  shareBps      Int?      @map("share_bps")
+  createdAt     DateTime? @map("created_at")
+  payoutId      Int?      @map("payout_id")
+  payout        ReferralPayout? @relation(fields: [payoutId], references: [id])
+  releasedAt    DateTime? @map("released_at")
+  releaseReason String?   @map("release_reason")
 
   @@unique([feeEventId, referee])
   @@index([vault, referrer, status])
   @@map("referral_reward")
+}
+
+/// One payout transaction: a vault share `transfer` from the payer to one referrer.
+/// The row holds the hash before the send. `sending` until the hash is resolved:
+/// `paid`, `failed` (the rows go back to `pending`), or `unknown` (a person resolves it).
+model ReferralPayout {
+  id          Int       @id @default(autoincrement())
+  vault       String
+  referrer    String
+  payer       String
+  shares      Decimal   @db.Decimal(40, 0)
+  rewardIds   Int[]     @map("reward_ids")
+  txHash      String    @unique @map("tx_hash")
+  status      String // sending | paid | failed | unknown
+  /// The end of the time bounds of the transaction.
+  validUntil  DateTime  @map("valid_until")
+  /// The latest ledger when the row was written.
+  startLedger Int       @map("start_ledger")
+  ledger      Int?
+  createdAt   DateTime  @default(now()) @map("created_at")
+  resolvedAt  DateTime? @map("resolved_at")
+  resolution  String?
+  rewards     ReferralReward[]
+
+  @@index([vault, status])
+  @@map("referral_payout")
 }
 
 /// Last result of each step of the cycle. The row `cycle` is the heartbeat:
@@ -263,4 +307,42 @@ model CycleLease {
   expiresAt DateTime @map("expires_at")
 
   @@map("cycle_lease")
+}
+
+/// The code hash of an adapter or a pool at the first read of the chain watch. The alert
+/// `contract_code_changed` is open while the onchain hash differs. To accept a new code, a person
+/// deletes the row: the next read stores the hash of that time.
+model WatchedCode {
+  contractId  String   @id @map("contract_id")
+  role        String // adapter | pool
+  wasmHash    String   @map("wasm_hash")
+  firstLedger Int      @map("first_ledger")
+  firstSeenAt DateTime @default(now()) @map("first_seen_at")
+
+  @@map("watched_code")
+}
+
+/// One ExtendFootprintTTL transaction of the TTL keep-alive, written before the send. The live-until
+/// ledgers are the values of the read that decided the send.
+model TtlExtension {
+  id                Int       @id @default(autoincrement())
+  contractId        String    @map("contract_id")
+  wasmHash          String    @map("wasm_hash")
+  instanceLiveUntil Int       @map("instance_live_until")
+  codeLiveUntil     Int       @map("code_live_until")
+  readLedger        Int       @map("read_ledger")
+  extendTo          Int       @map("extend_to")
+  feeStroops        Decimal   @map("fee_stroops") @db.Decimal(20, 0)
+  txHash            String    @unique @map("tx_hash")
+  status            String // sending | success | failed | expired | unknown
+  validUntil        DateTime  @map("valid_until")
+  ledger            Int?
+  detail            String?
+  createdAt         DateTime  @default(now()) @map("created_at")
+  resolvedAt        DateTime? @map("resolved_at")
+  /// After a failed extension, a person writes a text here to allow a new try for the same state.
+  resolution        String?
+
+  @@index([contractId, createdAt])
+  @@map("ttl_extension")
 }

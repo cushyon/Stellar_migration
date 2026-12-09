@@ -24,12 +24,28 @@ export interface LogReward {
   mgmtFee: string | null;
   perfFee: string | null;
   mintedShares: string | null;
+  /// `stored`: the values that the ingest used. `computed`: a row from before the input columns.
+  inputs?: "stored" | "computed";
   refereeShares: string;
   supply: string | null;
   supplyLedger: number | null;
+  /// The referrer share of this row. Null for a row from before the column: the log value applies.
+  shareBps?: number | null;
   shares: string;
   status: string;
+  payoutId?: number | null;
   payoutTx: string | null;
+}
+
+export interface LogPayout {
+  id: number;
+  referrer: string;
+  payer: string;
+  shares: string;
+  rewardIds: number[];
+  txHash: string;
+  status: string;
+  ledger: number | null;
 }
 
 export interface ReferralLog {
@@ -38,6 +54,8 @@ export interface ReferralLog {
   referrerShareBps: number;
   claims: LogClaim[];
   rewards: LogReward[];
+  payouts?: LogPayout[];
+  next?: string | null;
 }
 
 /// A contract event of a transaction, with native values.
@@ -68,7 +86,7 @@ export interface ChainReader {
 export type Verdict = "ok" | "FAIL" | "UNCHECKED";
 
 export interface ProofRow {
-  kind: "claim" | "reward";
+  kind: "claim" | "reward" | "payout";
   id: string;
   wallet: string;
   verdict: Verdict;
@@ -210,6 +228,7 @@ export async function checkReward(
       } else notes.push(`fees event ${data.join(", ")} at ledger ${tx.ledger} (${tx.from})`);
     }
 
+    const shareBps = reward.shareBps ?? log.referrerShareBps;
     if (reward.supply === null) fail("the log has no supply for this reward");
     else {
       const expected = expectedReward({
@@ -218,23 +237,134 @@ export async function checkReward(
         minted: BigInt(reward.mintedShares),
         refereeShares: BigInt(reward.refereeShares),
         supply: BigInt(reward.supply),
-        shareBps: BigInt(log.referrerShareBps),
+        shareBps: BigInt(shareBps),
       });
       if (expected.toString() === reward.shares) {
-        notes.push(`recomputed ${expected} shares (${reward.refereeShares} of ${reward.supply}, ${log.referrerShareBps} bps)`);
+        notes.push(`recomputed ${expected} shares (${reward.refereeShares} of ${reward.supply}, ${shareBps} bps)`);
       } else fail(`recomputed ${expected} shares, the log says ${reward.shares}`);
+      if (reward.inputs === "computed") notes.push("inputs computed from the stored events (a row from before the input columns)");
+      if (reward.supplyLedger !== null) {
+        notes.push(`the supply is the total_supply of the snapshot at ledger ${reward.supplyLedger}, from before the rule that uses the positions at the fee event`);
+      }
     }
+  }
+
+  const batch = reward.payoutId == null ? undefined : (log.payouts ?? []).find((p) => p.id === reward.payoutId);
+  if (reward.payoutId != null && !batch) fail(`the payout batch ${reward.payoutId} is not in the log`);
+  if (batch && reward.status === "paid" && (batch.status !== "paid" || batch.txHash !== reward.payoutTx)) {
+    fail(`the reward is paid, but its payout batch ${batch.id} is ${batch.status} with another hash`);
   }
 
   if (reward.status === "paid") {
     const payout = reward.payoutTx ? await chain.transaction(reward.payoutTx) : null;
-    // pay-referrals.ts calls transfer(treasury, referrer, amount) of the vault shares.
+    // A payout calls transfer(payer, referrer, amount) of the vault shares.
     const transfer = payout?.invocations.find((inv) => inv.contract === log.vault && inv.fn === "transfer" && str(inv.args[1]) === reward.referrer);
     if (!payout || !payout.successful) fail("the payout transaction is not found, or failed");
     else if (!transfer) fail("the payout transaction has no transfer to the referrer");
     else notes.push(`payout transfer of ${str(transfer.args[2])} to the referrer at ledger ${payout.ledger}`);
   }
   return { kind: "reward", id: String(reward.id), wallet: reward.referee, verdict, notes };
+}
+
+/// A payout batch: a paid batch is one successful vault transfer of its amount from the payer to the
+/// referrer, and its rewards are paid by its hash and add up to its amount. A reward is in one paid
+/// batch only. A failed batch has no successful transaction. An open batch is not checked.
+export async function checkPayout(payout: LogPayout, log: ReferralLog, chain: ChainReader, paidIn: Map<number, number[]>): Promise<ProofRow> {
+  const notes: string[] = [];
+  let verdict: Verdict = "ok";
+  const fail = (note: string) => {
+    verdict = "FAIL";
+    notes.push(note);
+  };
+  const row = (): ProofRow => ({ kind: "payout", id: String(payout.id), wallet: payout.referrer, verdict, notes });
+
+  if (payout.status === "sending" || payout.status === "unknown") {
+    verdict = "UNCHECKED";
+    notes.push(`open batch (${payout.status}), tx ${payout.txHash.slice(0, 12)}...: its result is not stored yet`);
+    return row();
+  }
+  const tx = await chain.transaction(payout.txHash);
+  const transfer = tx?.invocations.find(
+    (inv) =>
+      inv.contract === log.vault &&
+      inv.fn === "transfer" &&
+      str(inv.args[0]) === payout.payer &&
+      str(inv.args[1]) === payout.referrer &&
+      str(inv.args[2]) === payout.shares
+  );
+  if (payout.status === "failed") {
+    if (tx?.successful) fail("the batch is failed, but its transaction succeeded onchain");
+    else notes.push(tx ? `the transaction failed onchain at ledger ${tx.ledger}` : "the transaction is not onchain");
+    const kept = log.rewards.filter((r) => r.payoutId === payout.id);
+    if (kept.length > 0) fail(`rewards ${kept.map((r) => r.id).join(", ")} still name this failed batch`);
+    return row();
+  }
+  if (payout.status !== "paid") {
+    fail(`unknown batch status ${payout.status}`);
+    return row();
+  }
+
+  if (!tx || !tx.successful) fail("the payout transaction is not found, or failed");
+  else {
+    if (payout.ledger !== null && tx.ledger !== payout.ledger) fail(`payout ledger ${tx.ledger}, the log says ${payout.ledger}`);
+    if (!transfer) fail("the transaction has no vault transfer of this amount from the payer to the referrer");
+    else notes.push(`transfer of ${payout.shares} shares from ${payout.payer.slice(0, 5)}... at ledger ${tx.ledger} (${tx.from})`);
+    if (tx.events) {
+      const event = tx.events.find(
+        (ev) => ev.contract === log.vault && ev.topics[0] === "transfer" && ev.topics[1] === payout.payer && ev.topics[2] === payout.referrer
+      );
+      const amount = Array.isArray(event?.data) ? str(event!.data[0]) : event ? str(event.data) : null;
+      if (amount !== payout.shares) fail("the transaction has no transfer event of this amount");
+    }
+  }
+
+  let sum = 0n;
+  for (const id of payout.rewardIds) {
+    const reward = log.rewards.find((r) => r.id === id);
+    if (!reward) {
+      fail(`reward ${id} of the batch is not in the log`);
+      continue;
+    }
+    if (reward.referrer !== payout.referrer) fail(`reward ${id} is for another referrer`);
+    if (reward.status !== "paid" || reward.payoutTx !== payout.txHash || reward.payoutId !== payout.id) {
+      fail(`reward ${id} is not paid by this batch`);
+    }
+    if ((paidIn.get(id) ?? []).length > 1) fail(`reward ${id} is in more than one paid batch (${paidIn.get(id)!.join(", ")})`);
+    sum += BigInt(reward.shares);
+  }
+  if (sum.toString() !== payout.shares) fail(`the rewards of the batch add up to ${sum}, the batch says ${payout.shares}`);
+  else notes.push(`${payout.rewardIds.length} rewards add up to the amount`);
+  return row();
+}
+
+/// Each page of the log, as one log. The pages end when `next` is null. A cursor that comes
+/// back, or more than `maxPages` pages, stops the read.
+export async function readLogPages(
+  fetchPage: (cursor: string | null) => Promise<ReferralLog>,
+  maxPages = 10_000
+): Promise<ReferralLog> {
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  let log: ReferralLog | null = null;
+  for (let page = 0; page < maxPages; page++) {
+    const part: ReferralLog = await fetchPage(cursor);
+    if (!log) log = { ...part, claims: [...part.claims], rewards: [...part.rewards], payouts: [...(part.payouts ?? [])] };
+    else {
+      if (part.vault !== log.vault || part.network !== log.network) throw new Error("a page of the log names another vault or network");
+      log.claims.push(...part.claims);
+      log.rewards.push(...part.rewards);
+      log.payouts!.push(...(part.payouts ?? []));
+    }
+    const next = part.next ?? null;
+    if (next === null) {
+      log.next = null;
+      return log;
+    }
+    if (seen.has(next)) throw new Error("the API gave the same cursor two times");
+    seen.add(next);
+    cursor = next;
+  }
+  throw new Error(`the log has more than ${maxPages} pages`);
 }
 
 function invocationsOf(envelope: Transaction | FeeBumpTransaction) {
@@ -254,7 +384,7 @@ function invocationsOf(envelope: Transaction | FeeBumpTransaction) {
   return { source: tx.source, calls };
 }
 
-function eventOf(event: xdr.ContractEvent): ChainEvent | null {
+export function eventOf(event: xdr.ContractEvent): ChainEvent | null {
   if (!event.contractId || event.body.type !== "v0") return null;
   const body = event.body.v0;
   return {
@@ -316,6 +446,12 @@ export async function runProof(
     rows.push(row);
   }
   for (const reward of log.rewards) rows.push(await checkReward(reward, log, chain, claimRows));
+  const paidIn = new Map<number, number[]>();
+  for (const payout of log.payouts ?? []) {
+    if (payout.status !== "paid") continue;
+    for (const id of payout.rewardIds) paidIn.set(id, [...(paidIn.get(id) ?? []), payout.id]);
+  }
+  for (const payout of log.payouts ?? []) rows.push(await checkPayout(payout, log, chain, paidIn));
   const passed = rows.every((row) => row.verdict === "ok" || (options.acceptUnchecked && row.verdict === "UNCHECKED"));
   return { rows, passed };
 }

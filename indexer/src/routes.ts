@@ -2,11 +2,14 @@ import Fastify, { type FastifyInstance } from "fastify";
 import cors from "@fastify/cors";
 import type { PrismaClient } from "@prisma/client";
 import { priceHistory, vaultStats, vaultHistory, userPositions, userPositionHistory } from "./metrics.js";
+import { EVENT_ID_PATTERN, governanceEvents, strategyEvents } from "./eventViews.js";
 import {
   claimReferral,
   claimText,
   createSignedCode,
+  decodeLogCursor,
   getOrCreateCode,
+  REFERRAL_LOG_MAX_PAGE,
   referralLog,
   referralSummary,
   refusalText,
@@ -26,6 +29,7 @@ import {
   assertAccount,
   assertHolder,
   assertKnownVault,
+  invalid,
   notFound,
   publicRun,
   type GuardConfig,
@@ -172,8 +176,11 @@ export async function registerRoutes(app: FastifyInstance, ctx: ApiContext): Pro
   );
 
   // Keeper decisions, newest first: what it proposed and what the vault answered.
-  // ?trades=1 leaves out the hold rows: the keeper writes one per cycle, so
-  // the trades would otherwise fall out of any recent window within minutes.
+  // ?trades=1 gives only the trades that went to the network: buy_risky and
+  // sell_risky with status submitted, rejected or unknown. The keeper writes one
+  // hold row per cycle, so the trades would otherwise fall out of any recent
+  // window within minutes. A dry run, a call that was not sent, an expired call
+  // and a record_stop row are not trades.
   app.get(
     "/vaults/:id/strategy-runs",
     {
@@ -190,13 +197,43 @@ export async function registerRoutes(app: FastifyInstance, ctx: ApiContext): Pro
       const { limit, trades } = req.query as { limit: number; trades?: string };
       assertKnownVault(id, vaults);
       const rows = await prisma.strategyRun.findMany({
-        where: trades === "1" ? { vault: id, action: { not: "hold" } } : { vault: id },
+        where:
+          trades === "1"
+            ? {
+                vault: id,
+                action: { in: ["buy_risky", "sell_risky"] },
+                status: { in: ["submitted", "rejected", "unknown"] },
+              }
+            : { vault: id },
         orderBy: { ts: "desc" },
         take: Math.min(limit, 500),
       });
       return rows.map(publicRun);
     }
   );
+
+  // The indexed events of the vault, newest first. ?limit= rows (at most EVENT_PAGE_MAX),
+  // ?before= the id of the last row of the page before. Only the vault that the service indexes.
+  const eventQuery = {
+    type: "object",
+    properties: { limit: SCHEMA.count(50), before: { type: "string", pattern: EVENT_ID_PATTERN } },
+  };
+
+  // Admin changes: config, roles, admin proposals, epoch, deposit cap, upgrade, code lock, pause.
+  app.get("/vaults/:id/governance-events", { schema: { params: vaultParams, querystring: eventQuery } }, async (req) => {
+    const { id } = req.params as { id: string };
+    const { limit, before } = req.query as { limit: number; before?: string };
+    if (id !== ctx.vaultId) throw notFound();
+    return governanceEvents(prisma, id, { limit, before });
+  });
+
+  // Onchain trades of the strategy, with the keeper decision of the same transaction.
+  app.get("/vaults/:id/strategy-events", { schema: { params: vaultParams, querystring: eventQuery } }, async (req) => {
+    const { id } = req.params as { id: string };
+    const { limit, before } = req.query as { limit: number; before?: string };
+    if (id !== ctx.vaultId) throw notFound();
+    return strategyEvents(prisma, id, ctx.baseAssetId, { limit, before });
+  });
 
   // Stored USD price history for a ticker (accumulated from the Reflector
   // oracle each cycle; served from the indexer DB). ?days=7|30|90|365
@@ -357,11 +394,27 @@ export async function registerRoutes(app: FastifyInstance, ctx: ApiContext): Pro
   );
 
   // The public referral log of the vault, for a check with public chain data (scripts/referral-proof-check.ts).
-  app.get("/vaults/:id/referral-log", { schema: { params: vaultParams } }, async (req) => {
-    const { id } = req.params as { id: string };
-    if (id !== ctx.vaultId) throw notFound();
-    return referralLog(prisma, id, ctx.referrerShareBps, network);
-  });
+  // ?limit= rows of one page (at most REFERRAL_LOG_MAX_PAGE), ?cursor= the `next` of the page before.
+  app.get(
+    "/vaults/:id/referral-log",
+    {
+      schema: {
+        params: vaultParams,
+        querystring: {
+          type: "object",
+          properties: { limit: SCHEMA.count(100), cursor: { type: "string", minLength: 1, maxLength: 200 } },
+        },
+      },
+    },
+    async (req) => {
+      const { id } = req.params as { id: string };
+      const { limit, cursor } = req.query as { limit: number; cursor?: string };
+      if (id !== ctx.vaultId) throw notFound();
+      const position = cursor === undefined ? undefined : decodeLogCursor(cursor);
+      if (position === null) throw invalid();
+      return referralLog(prisma, id, ctx.referrerShareBps, network, { limit: Math.min(limit, REFERRAL_LOG_MAX_PAGE), cursor: position });
+    }
+  );
 
   app.get("/users/:address/referrals", { schema: { params: holderParams } }, async (req) => {
     const { address } = req.params as { address: string };

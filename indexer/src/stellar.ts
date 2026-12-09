@@ -6,12 +6,23 @@ import {
   TransactionBuilder,
   BASE_FEE,
   Keypair,
+  Operation,
+  SorobanDataBuilder,
+  StrKey,
   scValToNative,
   xdr,
 } from "@stellar/stellar-sdk";
 import { config } from "./config.js";
+import { codeKey, executableOf, instanceKey, type ContractState, type WatchReads } from "./chainWatch.js";
 import type { EventSource } from "./ingest.js";
 import type { ShareReads } from "./positionReconcile.js";
+import type { KeepAliveReads, KeepAliveSender } from "./ttlKeepAlive.js";
+import { ContractCallError, contractErrorCode } from "./vaultErrors.js";
+import type { VaultReads } from "./vaultRead.js";
+import { signAtSend, type PreparedCall } from "./keeperCycle.js";
+import type { TxResult } from "./ttlKeepAlive.js";
+
+export { ContractCallError } from "./vaultErrors.js";
 
 export const server = new rpc.Server(config.rpcUrl, {
   allowHttp: config.rpcUrl.startsWith("http://"),
@@ -81,6 +92,12 @@ export function addressArg(addr: string): xdr.ScVal {
   return new Address(addr).toScVal();
 }
 
+/// The vault reads of the risk snapshot, on the RPC server of the service.
+export const vaultReads: VaultReads = {
+  read: (contractId, method, args) => readContract(contractId, method, args),
+  withSupply: (vault, reads) => readWithSupply(vault, reads),
+};
+
 /// The event reads of the ingest for one contract, on the RPC server of the service.
 export function eventSource(contractId: string): EventSource {
   const filters = [{ type: "contract" as const, contractIds: [contractId] }];
@@ -126,27 +143,6 @@ export async function reflectorPrices(
   return raw
     .map((p) => ({ ts: Number(p.timestamp), price: Number(p.price) / 1e14 }))
     .sort((a, b) => a.ts - b.ts);
-}
-
-/// Error code of a contract revert, for example `Error(Contract, #26)` -> 26.
-export function contractErrorCode(message: string): number | null {
-  const match = /Error\(Contract, #(\d+)\)/.exec(message);
-  return match ? Number(match[1]) : null;
-}
-
-/// A contract call that did not go through. `submitted` says whether the
-/// transaction reached the network: after that point the trade may be onchain,
-/// so a caller must never report it as rejected.
-export class ContractCallError extends Error {
-  constructor(
-    message: string,
-    readonly code: number | null,
-    readonly submitted: boolean,
-    readonly hash?: string
-  ) {
-    super(message);
-    this.name = "ContractCallError";
-  }
 }
 
 /// Sign and send a contract call, then wait for the result. The source account
@@ -215,6 +211,10 @@ async function invokeOnce(
   if (sent.status === "ERROR") {
     throw new ContractCallError(`send ${method} failed`, null, false, sent.hash);
   }
+  // The server did not take the transaction. It can never reach a ledger from this send.
+  if (sent.status === "TRY_AGAIN_LATER") {
+    throw new ContractCallError(`send ${method}: the RPC server asked to try again later`, null, false, sent.hash);
+  }
 
   // From here the transaction is on the network. Any later error is about
   // reading the result, not about the trade.
@@ -239,4 +239,162 @@ async function invokeOnce(
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   throw new ContractCallError("sent, but not confirmed in time", null, true, sent.hash);
+}
+
+const keyText = (key: xdr.LedgerKey) => key.toXDR("base64");
+
+/// The instance and code entries of the contracts, with their live-until ledgers and wasm hashes.
+async function contractStates(ids: string[]): Promise<{ latestLedger: number; states: Map<string, ContractState> }> {
+  const instances = await server.getLedgerEntries(...ids.map(instanceKey));
+  const found = new Map(instances.entries.map((entry) => [keyText(entry.key), entry]));
+  const states = new Map<string, ContractState>();
+  for (const id of ids) {
+    const entry = found.get(keyText(instanceKey(id)));
+    const executable = entry ? executableOf(entry.val) : null;
+    const state: ContractState = { instanceLiveUntil: entry?.liveUntilLedgerSeq ?? null, wasmHash: null, codeLiveUntil: null };
+    if (executable && "hash" in executable) state.wasmHash = executable.hash;
+    if (executable && "ref" in executable) {
+      state.wasmHash = Buffer.from(await server.getExternalRefWasmHash(executable.ref)).toString("hex");
+      state.codeRef = executable.label;
+    }
+    states.set(id, state);
+  }
+  const hashes = [...new Set([...states.values()].map((state) => state.wasmHash).filter((h): h is string => h !== null))];
+  let latestLedger = instances.latestLedger;
+  if (hashes.length > 0) {
+    const codes = await server.getLedgerEntries(...hashes.map(codeKey));
+    const live = new Map(codes.entries.map((entry) => [keyText(entry.key), entry.liveUntilLedgerSeq ?? null]));
+    for (const state of states.values()) {
+      if (state.wasmHash) state.codeLiveUntil = live.get(keyText(codeKey(state.wasmHash))) ?? null;
+    }
+    latestLedger = Math.max(latestLedger, codes.latestLedger);
+  }
+  return { latestLedger, states };
+}
+
+/// The reads of the chain watch, on the RPC server of the service.
+export const watchReads: WatchReads = {
+  async accountBalance(address) {
+    try {
+      return (await server.getAccountEntry(address)).balance;
+    } catch (e) {
+      if (/not found/i.test((e as Error).message)) return null;
+      throw e;
+    }
+  },
+  contracts: contractStates,
+  async adapterPool(adapter) {
+    try {
+      return String(await readContract(adapter, "pool"));
+    } catch (e) {
+      // A contract with no `pool` read (the Soroswap router of testnet) has no pool to watch.
+      if (/simulate pool failed/.test((e as Error).message)) return null;
+      throw e;
+    }
+  },
+};
+
+/// The result of a sent transaction, by its hash.
+export async function transactionResult(hash: string): Promise<TxResult> {
+  const got = await server.getTransaction(hash);
+  if (got.status === rpc.Api.GetTransactionStatus.SUCCESS) return { status: "success", ledger: got.ledger };
+  if (got.status === rpc.Api.GetTransactionStatus.FAILED) return { status: "failed", ledger: got.ledger };
+  return { status: "not_found", latestCloseTime: Number(got.latestLedgerCloseTime), oldestLedger: got.oldestLedger };
+}
+
+/// The contract events of a simulation, in native values. Only the events of calls that passed.
+export function contractEventsOf(events: xdr.DiagnosticEvent[]): PreparedCall["events"] {
+  return events
+    .filter((d) => d.inSuccessfulContractCall && d.event.type.name === "contract" && d.event.contractId)
+    .map((d) => ({
+      contractId: StrKey.encodeContract(Buffer.from(d.event.contractId!.value)),
+      topics: d.event.body.v0.topics.map((t) => scValToNative(t)),
+      data: scValToNative(d.event.body.v0.data),
+    }));
+}
+
+/// Build and simulate one contract call, and send nothing. It signs only in `send()`. The fee is the
+/// inclusion fee (KEEPER_FEE_STROOPS) plus the resource fee of the simulation, with
+/// no cap: a trade into the safe asset must not stop on a fee limit. The alert
+/// operator_balance_low protects the balance of the operator.
+/// A simulation error is a ContractCallError with `submitted` false.
+export async function prepareContractCall(
+  contractId: string,
+  method: string,
+  args: xdr.ScVal[],
+  secret: string
+): Promise<PreparedCall> {
+  const keypair = Keypair.fromSecret(secret);
+  const account = await server.getAccount(keypair.publicKey());
+  const tx = new TransactionBuilder(account, { fee: config.keeper.feeStroops, networkPassphrase: config.networkPassphrase })
+    .addOperation(new Contract(contractId).call(method, ...args))
+    .setTimeout(config.keeper.deadlineSeconds)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(sim)) {
+    throw new ContractCallError(`simulate ${method} failed: ${sim.error}`, contractErrorCode(sim.error), false);
+  }
+  const prepared = rpc.assembleTransaction(tx, sim).build();
+  const validUntil = Number(prepared.timeBounds?.maxTime ?? 0);
+  if (!validUntil) throw new ContractCallError(`${method}: the transaction has no end time`, null, false);
+  const events = contractEventsOf(sim.events ?? []);
+  return {
+    method,
+    hash: Buffer.from(prepared.hash()).toString("hex"),
+    validUntil,
+    startLedger: sim.latestLedger,
+    fee: BigInt(prepared.fee),
+    result: sim.result ? scValToNative(sim.result.retval) : null,
+    events,
+    send: signAtSend(prepared, keypair, async (tx) => (await server.sendTransaction(tx)).status),
+  };
+}
+
+/// The reads of the TTL keep-alive.
+export const keepAliveReads: KeepAliveReads = {
+  async vaultTtl(vault) {
+    const { latestLedger, states } = await contractStates([vault]);
+    const state = states.get(vault)!;
+    return { latestLedger, ...state };
+  },
+  result: transactionResult,
+  async maxEntryTtl() {
+    const key = xdr.LedgerKey.configSetting(
+      new xdr.LedgerKeyConfigSetting({ configSettingId: xdr.ConfigSettingId.configSettingStateArchival })
+    );
+    const [entry] = (await server.getLedgerEntries(key)).entries;
+    const data = entry?.val;
+    if (data?.type !== "configSetting" || data.configSetting.type !== "configSettingStateArchival") {
+      throw new Error("the RPC server gave no state archival settings");
+    }
+    return data.configSetting.stateArchivalSettings.maxEntryTtl;
+  },
+};
+
+/// The sender of the TTL keep-alive: one ExtendFootprintTTL with the instance and the code entry of
+/// the vault in the read-only footprint, signed by the operator. It needs no contract authorization.
+/// The inclusion fee is KEEPER_FEE_STROOPS and the life is KEEPER_DEADLINE_SECONDS, as a keeper trade.
+export function ttlExtender(secret: string): KeepAliveSender {
+  return {
+    async prepare(vault, wasmHash, extendTo) {
+      const keypair = Keypair.fromSecret(secret);
+      const account = await server.getAccount(keypair.publicKey());
+      const data = new SorobanDataBuilder().setReadOnly([instanceKey(vault), codeKey(wasmHash)]).build();
+      const tx = new TransactionBuilder(account, { fee: config.keeper.feeStroops, networkPassphrase: config.networkPassphrase })
+        .setSorobanData(data)
+        .addOperation(Operation.extendFootprintTtl({ extendTo }))
+        .setTimeout(config.keeper.deadlineSeconds)
+        .build();
+      const prepared = await server.prepareTransaction(tx);
+      const maxTime = Number(prepared.timeBounds?.maxTime ?? 0);
+      if (!maxTime) throw new Error("the extension has no end time");
+      prepared.sign(keypair);
+      return {
+        hash: Buffer.from(prepared.hash()).toString("hex"),
+        validUntil: maxTime,
+        fee: BigInt(prepared.fee),
+        send: async () => ({ status: (await server.sendTransaction(prepared)).status }),
+      };
+    },
+  };
 }

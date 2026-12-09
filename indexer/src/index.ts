@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import cron from "node-cron";
+import { Keypair } from "@stellar/stellar-sdk";
 import { config } from "./config.js";
 import { describeConfig } from "./configFromEnv.js";
 import { prisma } from "./db.js";
@@ -8,12 +9,25 @@ import { createApp } from "./routes.js";
 import { readHealthRows } from "./health.js";
 import { ingestOnce, type IngestContext } from "./ingest.js";
 import { positionAlerts, reconcilePositions } from "./positionReconcile.js";
+import { releaseReviewRewards } from "./referralRewards.js";
 import { takeSnapshot } from "./snapshot.js";
 import { recordReflectorPrices } from "./prices.js";
 import { runKeeper } from "./keeper.js";
+import { takeRiskSnapshot, type RiskContext, type RiskPicture } from "./risk.js";
 import { alignPool } from "./poolAlign.js";
 import { notifyAlerts, sendAlertLine } from "./alerts.js";
-import { eventSource, readContract, server, shareReads } from "./stellar.js";
+import {
+  eventSource,
+  keepAliveReads,
+  readContract,
+  server,
+  shareReads,
+  ttlExtender,
+  vaultReads,
+  watchReads,
+} from "./stellar.js";
+import { runChainWatch } from "./chainWatch.js";
+import { runKeepAlive } from "./ttlKeepAlive.js";
 import {
   NetworkPreflight,
   engineStatusWithoutToken,
@@ -144,10 +158,51 @@ function startCycle(app: FastifyInstance) {
         else if ((await reconcilePositions(ingest, shareReads, { maxAddresses: addressesPerRun }, app.log)).counted) {
           cyclesToWait = everyCycles - 1;
         }
+        for (const line of await releaseReviewRewards(prisma, config.vaultId)) app.log.info(line);
         return positionAlerts(prisma, config.vaultId, true);
       },
     });
   }
+
+  // The chain watch runs when one of its checks has a value; the keep-alive when it is on. Testnet with
+  // no value: neither step is in the cycle.
+  function watchSteps(): CycleStep[] {
+    const list: CycleStep[] = [];
+    const { operatorMinStroops, ttlMinLedgers, vaultWasmHash } = config.watch;
+    if (operatorMinStroops !== undefined || ttlMinLedgers !== undefined || vaultWasmHash !== undefined) {
+      const operator =
+        config.keeper.operatorPublicKey ||
+        (config.keeper.operatorSecret ? Keypair.fromSecret(config.keeper.operatorSecret).publicKey() : undefined);
+      const settings = {
+        vault: config.vaultId,
+        adapters: config.keeper.routerId ? [config.keeper.routerId] : [],
+        operatorMinStroops,
+        operator,
+        ttlMinLedgers,
+        vaultWasmHash,
+      };
+      const pools = new Map<string, string | null>();
+      list.push({ name: "watch", required: true, run: () => runChainWatch(prisma, watchReads, settings, pools) });
+    }
+    const keepAlive = config.ttlKeepAlive;
+    if (keepAlive) {
+      const sender = ttlExtender(config.keeper.operatorSecret);
+      const settings = { vault: config.vaultId, ...keepAlive, maxFeeStroops: BigInt(keepAlive.maxFeeStroops) };
+      list.push({ name: "keepAlive", required: true, run: () => runKeepAlive(prisma, keepAliveReads, sender, settings, app.log) });
+    }
+    return list;
+  }
+
+  // The risk picture of the keeper vault, read in each cycle, also with the keeper off.
+  // The keeper of the same cycle uses it. Null when the read failed in this cycle.
+  const riskContext: RiskContext = {
+    db: prisma,
+    reads: vaultReads,
+    baseAssetId: config.baseAssetId,
+    cushionAlertPct: config.keeper.cushionAlertPct,
+    notify: notifyAlerts,
+  };
+  let risk: RiskPicture | null = null;
 
   // Protection first: the state and the keeper run before the history steps.
   const steps: CycleStep[] = [
@@ -162,7 +217,16 @@ function startCycle(app: FastifyInstance) {
       name: "state",
       required: true,
       run: async () => {
-        if (!(await takeSnapshot(app.log))) throw new Error("no snapshot was written");
+        // The risk read is protection, so it runs first. A failure of one read does not stop the other.
+        risk = null;
+        let failure: unknown = null;
+        try {
+          risk = await takeRiskSnapshot(riskContext, config.keeper.vaultId, app.log);
+        } catch (e) {
+          failure = e;
+        }
+        if (!(await takeSnapshot(app.log))) failure ??= new Error("no snapshot was written");
+        if (failure) throw failure;
       },
     },
     { name: "poolAlign", required: false, run: () => alignPool(app.log) },
@@ -170,7 +234,7 @@ function startCycle(app: FastifyInstance) {
       name: "keeper",
       required: true,
       run: async () => {
-        if (preflight.passed) return runKeeper(app.log);
+        if (preflight.passed) return runKeeper(risk, app.log);
         if (config.keeper.enabled) app.log.warn("[preflight] the keeper is off until the preflight passes");
       },
     },
@@ -179,11 +243,13 @@ function startCycle(app: FastifyInstance) {
       required: true,
       run: async () => {
         await ingestOnce(ingest, app.log);
+        for (const line of await releaseReviewRewards(prisma, config.vaultId)) app.log.info(line);
         return positionAlerts(prisma, config.vaultId, reconcileSteps.length > 0);
       },
     },
     ...reconcileSteps,
     { name: "prices", required: false, run: () => recordReflectorPrices("XLM", app.log) },
+    ...watchSteps(),
   ];
   const context = { store: stepStore(prisma), log: app.log, failures: new Map<string, number>() };
 

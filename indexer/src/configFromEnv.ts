@@ -55,6 +55,8 @@ export interface Config {
     confirmTimeoutMs: number;
     feeStroops: string;
     cushionAlertPct: number;
+    /// Simulate each keeper call, store a dry_run row, and send nothing.
+    dryRun: boolean;
   };
   referral: {
     referrerShareBps: number;
@@ -91,6 +93,15 @@ export interface Config {
     everyCycles: number | undefined;
     addressesPerRun: number | undefined;
   };
+  /// The chain watch. Each check with no value is off (testnet only).
+  watch: {
+    operatorMinStroops: number | undefined;
+    ttlMinLedgers: number | undefined;
+    /// The wasm hash that the vault must run, 64 hex characters.
+    vaultWasmHash: string | undefined;
+  };
+  /// The TTL keep-alive of the vault. Undefined: off (testnet only).
+  ttlKeepAlive: { belowLedgers: number; extendTo: number; maxFeeStroops: number } | undefined;
   warnings: string[];
 }
 
@@ -424,6 +435,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     feeStroops = undefined;
   }
 
+  // The first mainnet runs of the keeper are a dry run. So on mainnet the value is explicit.
+  if (text("KEEPER_DRY_RUN") === undefined && mainnet && runsCycle) {
+    problems.push('KEEPER_DRY_RUN has no value. On mainnet set it to "true" or "false".');
+  }
+
   const keeper = {
     enabled: keeperEnabled,
     vaultId: contractId("KEEPER_VAULT_ID") ?? vaultId,
@@ -446,7 +462,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     driftBps: number("KEEPER_DRIFT_BPS", { fallback: 100, param: true, used: runsCycle, min: 0, max: 10_000 }),
     // Room under the oracle price for min_amount_out.
     // PARAM: risk parameter, set per deployment.
-    slippageBps: number("KEEPER_SLIPPAGE_BPS", { fallback: 50, param: true, used: runsCycle, min: 0, max: 10_000 }),
+    slippageBps: number("KEEPER_SLIPPAGE_BPS", { fallback: 50, param: true, used: runsCycle, integer: true, min: 0, max: 10_000 }),
     // PARAM: risk parameter, set per deployment.
     deadlineSeconds: number("KEEPER_DEADLINE_SECONDS", { fallback: 120, param: true, used: runsCycle, integer: true, min: 1 }),
     // Wait after a rejection instead of sending the same proposal again.
@@ -459,6 +475,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     // Points of the epoch start value above the floor (0.05 = 5 points).
     // PARAM: risk parameter, set per deployment.
     cushionAlertPct: number("KEEPER_CUSHION_ALERT_PCT", { fallback: 0.05, param: true, used: runsCycle, min: 0, max: 1 }),
+    dryRun: flag("KEEPER_DRY_RUN"),
   };
 
   // The referrer's share of the performance fee paid by a referee, in bps of that fee.
@@ -551,9 +568,51 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
         : threshold("RECONCILE_ADDRESSES_PER_RUN", RECONCILE, runsCycle),
   };
 
+  // The operator balance alert and the TTL keep-alive need an operator: with no operator key they are
+  // off and need no value, on each network.
+  const signer = StrKey.isValidEd25519SecretSeed(operatorSecret) ? operatorSecret : undefined;
+  const hasOperator = StrKey.isValidEd25519PublicKey(operatorPublicKey) || signer !== undefined;
+  const watch = {
+    // PARAM: risk parameter, set per deployment.
+    operatorMinStroops: threshold("KEEPER_OPERATOR_MIN_XLM_STROOPS", "The alert for a low XLM balance of the operator", runsCycle && hasOperator),
+    // PARAM: risk parameter, set per deployment.
+    ttlMinLedgers: threshold("TTL_MIN_LEDGERS", "The alert for a low TTL of the vault and the adapter", runsCycle),
+    vaultWasmHash: undefined as string | undefined,
+  };
+  const wasmRaw = text("VAULT_WASM_HASH")?.toLowerCase();
+  if (wasmRaw === undefined) {
+    if (runsCycle) {
+      if (mainnet) problems.push("VAULT_WASM_HASH has no value. On mainnet the chain watch compares the code of the vault with it.");
+      else warnings.push("VAULT_WASM_HASH has no value. The alert vault_code_changed is off.");
+    }
+  } else if (/^[0-9a-f]{64}$/.test(wasmRaw)) {
+    watch.vaultWasmHash = wasmRaw;
+  } else {
+    strict("VAULT_WASM_HASH must be the wasm hash of the vault: 64 hex characters.", " The alert vault_code_changed is off.");
+  }
+
+  const KEEP_ALIVE = "The TTL keep-alive of the vault";
+  const keepAliveUsed = runsCycle && signer !== undefined;
+  // PARAM: risk parameter, set per deployment.
+  const extendBelow = threshold("TTL_EXTEND_BELOW_LEDGERS", KEEP_ALIVE, keepAliveUsed);
+  // On testnet one warning says that the feature is off; the two other values then need no warning.
+  const keepAliveAsked = keepAliveUsed && (extendBelow !== undefined || mainnet);
+  // PARAM: risk parameter, set per deployment.
+  const extendTo = keepAliveAsked ? threshold("TTL_EXTEND_TO_LEDGERS", KEEP_ALIVE) : undefined;
+  // PARAM: risk parameter, set per deployment.
+  const extendMaxFee = keepAliveAsked ? threshold("TTL_EXTEND_MAX_FEE_STROOPS", KEEP_ALIVE) : undefined;
+  let ttlKeepAlive: Config["ttlKeepAlive"];
+  if (extendBelow !== undefined && extendTo !== undefined && extendMaxFee !== undefined) {
+    if (extendTo <= extendBelow) {
+      strict("TTL_EXTEND_TO_LEDGERS must be larger than TTL_EXTEND_BELOW_LEDGERS.", ` ${KEEP_ALIVE} is off.`);
+    } else {
+      ttlKeepAlive = { belowLedgers: extendBelow, extendTo, maxFeeStroops: extendMaxFee };
+    }
+  }
+
   // The api service must hold no signing key: code that runs in it could read the key.
   if (serviceMode === "api") {
-    const named = ["KEEPER_OPERATOR_SECRET", "REFERRAL_TREASURY_SECRET"].filter((name) => text(name) !== undefined);
+    const named = ["KEEPER_OPERATOR_SECRET", "REFERRAL_PAYOUT_SECRET", "REFERRAL_TREASURY_SECRET"].filter((name) => text(name) !== undefined);
     const found = Object.keys(env).filter(
       (name) => !named.includes(name) && StrKey.isValidEd25519SecretSeed(env[name]?.trim() ?? "")
     );
@@ -662,6 +721,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     alerts,
     cycle,
     reconcile,
+    watch,
+    ttlKeepAlive,
     warnings,
   };
 }
@@ -676,13 +737,13 @@ function hostOf(url: string): string {
 
 /// Lines for the start log. No secret: a URL shows only its host.
 export function describeConfig(config: Config): string[] {
-  const { keeper, alerts, poolAlign, cycle, reconcile, api } = config;
+  const { keeper, alerts, poolAlign, cycle, reconcile, api, watch, ttlKeepAlive } = config;
   const orOff = (value: number | undefined, unit: string) => (value === undefined ? "off" : `${value} ${unit}`);
   return [
     `network ${config.network}, RPC host ${hostOf(config.rpcUrl)}, RPC timeout ${config.rpcTimeoutMs} ms`,
     `vault ${config.vaultId}, base asset ${config.baseAssetId}, ` +
       `start ledger ${config.startLedger ?? "not set"}, cycle every ${config.cronIntervalSeconds} s`,
-    `keeper ${keeper.enabled ? "on" : "off"}, keeper vault ${keeper.vaultId}, ` +
+    `keeper ${keeper.enabled ? "on" : "off"}${keeper.dryRun ? " (dry run: no send)" : ""}, keeper vault ${keeper.vaultId}, ` +
       `router ${keeper.routerId || "not set"}, operator ${keeper.operatorPublicKey || "not set"}, ` +
       `signing key ${keeper.operatorSecret ? "set" : "not set"}, engine host ${hostOf(keeper.engineUrl)}, ` +
       `engine token ${keeper.engineToken ? "set" : "not set"}`,
@@ -694,6 +755,11 @@ export function describeConfig(config: Config): string[] {
     reconcile.everyCycles !== undefined && reconcile.addressesPerRun !== undefined
       ? `position reconcile every ${reconcile.everyCycles} cycles, ${reconcile.addressesPerRun} addresses for each run`
       : "position reconcile off",
+    `chain watch: operator balance alert under ${orOff(watch.operatorMinStroops, "stroops")}, ` +
+      `TTL alert under ${orOff(watch.ttlMinLedgers, "ledgers")}, vault wasm hash ${watch.vaultWasmHash ?? "off"}; ` +
+      (ttlKeepAlive
+        ? `TTL keep-alive under ${ttlKeepAlive.belowLedgers} ledgers, to ${ttlKeepAlive.extendTo} ledgers, fee at most ${ttlKeepAlive.maxFeeStroops} stroops`
+        : "TTL keep-alive off"),
     `service mode ${config.serviceMode}, browser origins ${api.origins.length > 0 ? api.origins.join(" ") : "each origin"}, ` +
       `caller address ${api.clientAddressHeader ? `from the header ${api.clientAddressHeader}` : "of the connection"}, ` +
       (api.rateLimit

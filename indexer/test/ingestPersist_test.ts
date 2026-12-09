@@ -200,7 +200,7 @@ describe("persist, with a database", { skip: url ? false : "TEST_DATABASE_URL ha
     assert.equal((await rewards()).length, 1);
   });
 
-  test("the supply of the reward is the last snapshot at or before the fee event", async () => {
+  test("the supply of the reward is the sum of the positions at the fee event, and a snapshot does not change it", async () => {
     await refer(REFEREE);
     await persist(ctx, deposit(REFEREE), log);
     const fee = fees();
@@ -208,8 +208,8 @@ describe("persist, with a database", { skip: url ? false : "TEST_DATABASE_URL ha
     await db.vaultSnapshot.create({ data: { ...snapshot, ledger: fee.ledger - 1, totalShares: "200000000000" } });
     await db.vaultSnapshot.create({ data: { ...snapshot, ledger: fee.ledger + 1, totalShares: "1" } });
     await persist(ctx, fee, log);
-    // 13129823496 x 47804697450 / 200000000000 = 3138336198, and 1000 bps of it.
-    assert.deepEqual((await rewards()).map((r) => r.shares), ["313833619"]);
+    // The referee holds each share: 13129823496 x 47804697450 / 47804697450 = 13129823496, and 1000 bps of it.
+    assert.deepEqual((await rewards()).map((r) => r.shares), ["1312982349"]);
   });
 
   test("a deposit before the claim is not linked; the first deposit after the claim is linked", async () => {

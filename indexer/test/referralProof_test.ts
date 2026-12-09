@@ -10,6 +10,7 @@ import { claimMessage, legacyClaimMessage } from "../src/referralMessage.js";
 import {
   expectedReward,
   readClaimText,
+  readLogPages,
   runProof,
   type ChainReader,
   type ChainTx,
@@ -258,6 +259,7 @@ describe("GET /vaults/:id/referral-log, with a database", { skip: url ? false : 
 
   after(async () => {
     await db.referralReward.deleteMany({ where: { vault } });
+    await db.referralPayout.deleteMany({ where: { vault } });
     await db.referral.deleteMany({ where: { vault } });
     await db.userPosition.deleteMany({ where: { vault } });
     await db.stellarEvent.deleteMany({ where: { contractId: vault } });
@@ -298,7 +300,9 @@ describe("GET /vaults/:id/referral-log, with a database", { skip: url ? false : 
     // 13738450425 x 13732053 / 14368596 = 13129823496; x 47000000000 / 147804697450 = 4175115642; 2000 bps.
     assert.deepEqual(body.rewards.map((r) => [r.refereeShares, r.supply, r.shares, r.status]), [["47000000000", "147804697450", "835023128", "paid"]]);
     assert.deepEqual(Object.keys(body.claims[0]).sort(), ["code", "depositLedger", "depositTx", "message", "referee", "referrer", "signature"]);
-    assert.deepEqual(Object.keys(body).sort(), ["claims", "network", "referrerShareBps", "rewards", "vault"]);
+    assert.deepEqual(Object.keys(body).sort(), ["claims", "network", "next", "payouts", "referrerShareBps", "rewards", "vault"]);
+    assert.deepEqual(body.rewards.map((r) => [r.inputs, r.shareBps, r.supplyLedger]), [["stored", 2000, null]]);
+    assert.equal(body.next, null);
 
     // The fake chain gives back the stored events, as the RPC gives them for a transaction.
     const chain: ChainTx[] = [deposit, other, transfer, fee].map((ev) => ({
@@ -319,6 +323,31 @@ describe("GET /vaults/:id/referral-log, with a database", { skip: url ? false : 
     await db.referralReward.updateMany({ where: { vault }, data: { shares: "835023129" } });
     const changed = JSON.parse((await server.inject(`/vaults/${vault}/referral-log`)).body) as ReferralLog;
     assert.equal((await runProof(changed, fakeChain(chain), { network: "testnet" })).passed, false);
+
+    // A row from before the input columns: the route computes the inputs as bundle 11a did, and the check passes.
+    await db.referralReward.updateMany({
+      where: { vault },
+      data: { shares: "835023128", refereeShares: null, supply: null, supplyLedger: null, shareBps: null, createdAt: null },
+    });
+    const before = JSON.parse((await server.inject(`/vaults/${vault}/referral-log`)).body) as ReferralLog;
+    assert.deepEqual(before.rewards.map((r) => [r.inputs, r.refereeShares, r.supply, r.supplyLedger, r.shareBps]), [
+      ["computed", "47000000000", "147804697450", fee.ledger - 1, null],
+    ]);
+    assert.equal((await runProof(before, fakeChain(chain), { network: "testnet" })).passed, true);
+
+    // Pages of one row give the same log as one page.
+    const pages: string[] = [];
+    const paged = await readLogPages(async (cursor) => {
+      const reply = await server.inject(`/vaults/${vault}/referral-log?limit=1${cursor ? `&cursor=${cursor}` : ""}`);
+      assert.equal(reply.statusCode, 200);
+      const page = JSON.parse(reply.body) as ReferralLog;
+      pages.push(`${page.claims.length}/${page.rewards.length}/${page.payouts?.length}`);
+      return page;
+    });
+    assert.deepEqual(pages, ["1/0/0", "0/1/0", "0/0/0"]);
+    assert.deepEqual({ ...paged, next: null }, { ...before, next: null });
+    assert.equal((await server.inject(`/vaults/${vault}/referral-log?cursor=bm90IGEgY3Vyc29y`)).statusCode, 400);
+    assert.equal((await server.inject(`/vaults/${vault}/referral-log?limit=0`)).statusCode, 400);
 
     assert.equal((await server.inject(`/vaults/${StrKey.encodeContract(randomBytes(32))}/referral-log`)).statusCode, 404);
     assert.equal((await server.inject(`/vaults/not-a-vault/referral-log`)).statusCode, 400);

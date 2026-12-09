@@ -26,6 +26,18 @@ function testnetEnv(extra: Env = {}): Env {
   };
 }
 
+const TEST_WASM_HASH = "ab".repeat(32);
+
+// Test values only. They are not values for a deployment.
+const WATCH: Env = {
+  KEEPER_OPERATOR_MIN_XLM_STROOPS: "15",
+  TTL_MIN_LEDGERS: "16",
+  VAULT_WASM_HASH: TEST_WASM_HASH,
+  TTL_EXTEND_BELOW_LEDGERS: "17",
+  TTL_EXTEND_TO_LEDGERS: "18",
+  TTL_EXTEND_MAX_FEE_STROOPS: "19",
+};
+
 // Test values only. They are not values for a deployment.
 function mainnetEnv(extra: Env = {}): Env {
   return {
@@ -45,6 +57,7 @@ function mainnetEnv(extra: Env = {}): Env {
     KEEPER_REJECT_BACKOFF_SECONDS: "4",
     KEEPER_FEE_STROOPS: "5",
     KEEPER_CUSHION_ALERT_PCT: "0.5",
+    KEEPER_DRY_RUN: "true",
     REFERRAL_REFERRER_SHARE_BPS: "6",
     ALERT_WEBHOOK_URL: "https://hooks.example.invalid/some-key",
     ALERT_FAILED_CYCLES: "7",
@@ -60,6 +73,7 @@ function mainnetEnv(extra: Env = {}): Env {
     API_RATE_LIMIT_WINDOW_SECONDS: "13",
     API_HISTORY_MAX_POINTS: "14",
     APP_DOMAIN: "app.example.invalid",
+    ...WATCH,
     ...extra,
   };
 }
@@ -77,6 +91,7 @@ const THRESHOLDS: Env = {
   CLIENT_ADDRESS_HEADER: "x-real-ip",
   API_HISTORY_MAX_POINTS: "500",
   APP_DOMAIN: "app.example.invalid",
+  ...WATCH,
 };
 
 function problemsOf(env: Env): readonly string[] {
@@ -133,6 +148,7 @@ describe("testnet", () => {
       confirmTimeoutMs: 60000,
       feeStroops: "1000000",
       cushionAlertPct: 0.05,
+      dryRun: false,
     });
     assert.deepEqual(config.referral, { referrerShareBps: 2000, appDomain: undefined });
     assert.equal(config.alerts.timeoutMs, 8000);
@@ -347,6 +363,21 @@ describe("mainnet", () => {
     assert.equal(mentions(half, "go together").length, 1);
   });
 
+  test("KEEPER_SLIPPAGE_BPS must be a whole number: 12.5 is a problem on mainnet, a warning and the default on testnet", () => {
+    assert.deepEqual(problemsOf(mainnetEnv({ KEEPER_SLIPPAGE_BPS: "12.5" })), ["KEEPER_SLIPPAGE_BPS must be a whole number."]);
+    assert.equal(loadConfig(testnetEnv({ KEEPER_SLIPPAGE_BPS: "12.5" })).keeper.slippageBps, 50);
+  });
+
+  test("KEEPER_DRY_RUN needs a value on mainnet when the service runs the cycle", () => {
+    assert.deepEqual(problemsOf(mainnetEnv({ KEEPER_DRY_RUN: undefined })), [
+      'KEEPER_DRY_RUN has no value. On mainnet set it to "true" or "false".',
+    ]);
+    assert.equal(loadConfig(mainnetEnv({ KEEPER_DRY_RUN: "false" })).keeper.dryRun, false);
+    assert.equal(loadConfig(mainnetEnv()).keeper.dryRun, true);
+    // The api service runs no keeper, so it needs no value.
+    assert.equal(loadConfig(mainnetEnv({ KEEPER_DRY_RUN: undefined, SERVICE_MODE: "api" })).keeper.dryRun, false);
+  });
+
   test("a keeper that is on needs its key and its router", () => {
     const problems = problemsOf(mainnetEnv({ KEEPER_ENABLED: "true" }));
     assert.equal(mentions(problems, "KEEPER_OPERATOR_SECRET").length, 1);
@@ -387,13 +418,16 @@ describe("mainnet", () => {
       "API_RATE_LIMIT_WINDOW_SECONDS",
       "API_HISTORY_MAX_POINTS",
       "APP_DOMAIN",
+      "TTL_MIN_LEDGERS",
+      "VAULT_WASM_HASH",
+      "KEEPER_DRY_RUN",
     ]) {
       assert.equal(mentions(problems, name).length, 1, `one problem for ${name}`);
     }
-    assert.equal(problems.length, 31);
+    assert.equal(problems.length, 34);
     const error = new ConfigError(problems);
-    assert.equal(error.message.split("\n").length, 32);
-    assert.match(error.message, /^The configuration is refused\. Problems: 31\.\n- /);
+    assert.equal(error.message.split("\n").length, 35);
+    assert.match(error.message, /^The configuration is refused\. Problems: 34\.\n- /);
   });
 });
 
@@ -528,8 +562,13 @@ describe("a fault on testnet", () => {
     assert.deepEqual(config.cycle, { alertFailedCycles: undefined, healthStaleSeconds: undefined, maxSeconds: undefined });
     assert.equal(config.keeper.engineToken, "");
     assert.deepEqual(config.reconcile, { everyCycles: undefined, addressesPerRun: undefined });
-    assert.equal(config.warnings.length, 12);
+    assert.equal(config.warnings.length, 16);
+    assert.equal(config.ttlKeepAlive, undefined);
     for (const name of [
+      "KEEPER_OPERATOR_MIN_XLM_STROOPS",
+      "TTL_MIN_LEDGERS",
+      "VAULT_WASM_HASH",
+      "TTL_EXTEND_BELOW_LEDGERS",
       "STELLAR_NETWORK",
       "STRATEGY_ENGINE_URL",
       "STRATEGY_ENGINE_TOKEN",
@@ -921,5 +960,54 @@ describe("the example files", () => {
     const config = loadConfig(filled);
     assert.equal(config.network, "mainnet");
     assert.equal(config.poolAlign.enabled, false);
+  });
+});
+
+describe("the chain watch and the TTL keep-alive", () => {
+  const operator = Keypair.random();
+  const keyed: Env = { KEEPER_OPERATOR_PUBLIC: operator.publicKey(), KEEPER_OPERATOR_SECRET: operator.secret() };
+  const noWatch = Object.fromEntries(Object.keys(WATCH).map((name) => [name, undefined]));
+
+  test("on testnet with no value each check is off with one warning, and the keep-alive values need no warning", () => {
+    const config = loadConfig(testnetEnv({ ...THRESHOLDS, ...noWatch, ...keyed, ALERT_WEBHOOK_URL: "https://hooks.example.invalid/k" }));
+    assert.deepEqual(config.watch, { operatorMinStroops: undefined, ttlMinLedgers: undefined, vaultWasmHash: undefined });
+    assert.equal(config.ttlKeepAlive, undefined);
+    for (const name of ["KEEPER_OPERATOR_MIN_XLM_STROOPS", "TTL_MIN_LEDGERS", "VAULT_WASM_HASH", "TTL_EXTEND_BELOW_LEDGERS"]) {
+      assert.equal(mentions(config.warnings, name).length, 1, `one warning for ${name}`);
+    }
+    assert.equal(config.warnings.length, 4);
+  });
+
+  test("with no operator key the operator alert and the keep-alive need no value, on each network", () => {
+    const testnet = loadConfig(testnetEnv({ ...THRESHOLDS, ...noWatch }));
+    assert.equal(mentions(testnet.warnings, "KEEPER_OPERATOR_MIN_XLM_STROOPS").length, 0);
+    assert.equal(mentions(testnet.warnings, "TTL_EXTEND").length, 0);
+    const mainnet = problemsOf(mainnetEnv({ ...noWatch }));
+    assert.deepEqual(mainnet.map((p) => p.split(" ")[0]).sort(), ["TTL_MIN_LEDGERS", "VAULT_WASM_HASH"]);
+  });
+
+  test("on mainnet with an operator secret each value is required, and the api mode needs none", () => {
+    const problems = problemsOf(mainnetEnv({ ...noWatch, ...keyed }));
+    for (const name of Object.keys(WATCH)) assert.equal(mentions(problems, name).length, 1, `one problem for ${name}`);
+    assert.equal(problems.length, 6);
+    assert.equal(loadConfig(mainnetEnv({ ...noWatch, SERVICE_MODE: "api" })).ttlKeepAlive, undefined);
+  });
+
+  test("the values are read, and the keep-alive is on with an operator secret", () => {
+    const config = loadConfig(mainnetEnv({ ...keyed, VAULT_WASM_HASH: TEST_WASM_HASH.toUpperCase() }));
+    assert.deepEqual(config.watch, { operatorMinStroops: 15, ttlMinLedgers: 16, vaultWasmHash: TEST_WASM_HASH });
+    assert.deepEqual(config.ttlKeepAlive, { belowLedgers: 17, extendTo: 18, maxFeeStroops: 19 });
+    assert.equal(loadConfig(mainnetEnv()).ttlKeepAlive, undefined);
+    assert.match(describeConfig(config).join("\n"), /TTL keep-alive under 17 ledgers, to 18 ledgers, fee at most 19 stroops/);
+  });
+
+  test("a wrong value is refused on mainnet and turns the check off on testnet", () => {
+    for (const bad of [{ VAULT_WASM_HASH: "abc" }, { TTL_EXTEND_TO_LEDGERS: "17" }, { TTL_MIN_LEDGERS: "-1" }]) {
+      assert.equal(problemsOf(mainnetEnv({ ...keyed, ...bad })).length, 1, JSON.stringify(bad));
+      const config = loadConfig(testnetEnv({ ...THRESHOLDS, ...keyed, ...bad, ALERT_WEBHOOK_URL: "https://hooks.example.invalid/k" }));
+      assert.equal(config.warnings.length, 1, JSON.stringify(bad));
+    }
+    assert.equal(loadConfig(testnetEnv({ ...THRESHOLDS, ...keyed, TTL_EXTEND_TO_LEDGERS: "17" })).ttlKeepAlive, undefined);
+    assert.equal(loadConfig(testnetEnv({ ...THRESHOLDS, ...keyed, VAULT_WASM_HASH: "abc" })).watch.vaultWasmHash, undefined);
   });
 });

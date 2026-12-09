@@ -1,5 +1,5 @@
 import { Networks, StrKey } from "@stellar/stellar-sdk";
-import { publicChainReader, runProof, type ReferralLog } from "../referralProof.js";
+import { publicChainReader, readLogPages, runProof, type ReferralLog } from "../referralProof.js";
 
 // Check the public referral log of a vault with public chain data only. No database, no key.
 // Usage: tsx src/scripts/referral-proof-check.ts <api url> <vault id> [--network testnet|mainnet]
@@ -22,12 +22,12 @@ async function main() {
     console.error("Usage: referral-proof-check.ts <api url> <vault id> [--network testnet|mainnet] [--rpc <url>] [--horizon <url>] [--accept-unchecked]");
     process.exit(2);
   }
-  const response = await fetch(`${apiUrl.replace(/\/$/, "")}/vaults/${vault}/referral-log`, { signal: AbortSignal.timeout(20_000) });
-  if (!response.ok) {
-    console.error(`The API answered ${response.status} for the referral log.`);
-    process.exit(2);
-  }
-  const log = (await response.json()) as ReferralLog;
+  const base = `${apiUrl.replace(/\/$/, "")}/vaults/${vault}/referral-log?limit=500`;
+  const log = await readLogPages(async (cursor) => {
+    const response = await fetch(cursor ? `${base}&cursor=${encodeURIComponent(cursor)}` : base, { signal: AbortSignal.timeout(20_000) });
+    if (!response.ok) throw new Error(`The API answered ${response.status} for the referral log.`);
+    return (await response.json()) as ReferralLog;
+  });
   const network = (option("--network") ?? log.network) as "testnet" | "mainnet";
   if (network !== "testnet" && network !== "mainnet") {
     console.error('--network must be "testnet" or "mainnet".');
@@ -52,6 +52,7 @@ async function main() {
     console.log(`${row.kind.padEnd(7)} | ${row.id.padEnd(8)} | ${wallet} | ${row.verdict.padEnd(9)} | ${row.notes.join("; ")}`);
   }
   const count = (verdict: string) => rows.filter((row) => row.verdict === verdict).length;
+  console.log(`${log.claims.length} claims, ${log.rewards.length} rewards, ${log.payouts?.length ?? 0} payout batches.`);
   console.log(`${rows.length} rows: ${count("ok")} ok, ${count("FAIL")} failed, ${count("UNCHECKED")} not checked onchain. ${passed ? "PASS" : "NO PASS"}`);
   process.exit(passed ? 0 : 1);
 }
