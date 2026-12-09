@@ -49,7 +49,7 @@ pub fn share_value_from_nav(e: &Env, nav_base: i128) -> Result<i128, VaultError>
     }
     let supply = storage::get_total_shares(e);
     let value_base_scaled = if supply <= 0 {
-        fees::baseline_share_price(cfg.decimals_offset)
+        fees::baseline_share_price(cfg.decimals_offset)?
     } else {
         nav_base.checked_mul(PRICE_SCALE).ok_or(VaultError::MathOverflow)? / supply
     };
@@ -63,7 +63,11 @@ pub fn share_value_from_nav(e: &Env, nav_base: i128) -> Result<i128, VaultError>
 /// Live share value in safe units (reads balances and oracle prices).
 pub fn share_value_in_safe(e: &Env) -> Result<i128, VaultError> {
     let supply = storage::get_total_shares(e);
-    let nav = if supply > 0 { vault::total_assets(e) } else { 0 };
+    let nav = if supply > 0 {
+        vault::total_assets(e)?
+    } else {
+        0
+    };
     share_value_from_nav(e, nav)
 }
 

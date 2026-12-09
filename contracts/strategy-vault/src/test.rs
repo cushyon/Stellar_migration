@@ -5,6 +5,7 @@
 
 extern crate std;
 
+use crate::errors::VaultError;
 use crate::oracle::{Asset, PriceData};
 use crate::storage::StrategyConfig;
 use crate::{events, StrategyVaultContract, StrategyVaultContractArgs, StrategyVaultContractClient};
@@ -52,8 +53,11 @@ impl MockReflector {
     /// Replace the older records of a symbol until the next `set`. `None` means
     /// that the feed has no history for it.
     pub fn set_older(e: Env, sym: Symbol, records: Option<Vec<PriceData>>) {
-        let mut older: Map<Symbol, Option<Vec<PriceData>>> =
-            e.storage().instance().get(&symbol_short!("OLD")).unwrap_or(Map::new(&e));
+        let mut older: Map<Symbol, Option<Vec<PriceData>>> = e
+            .storage()
+            .instance()
+            .get(&symbol_short!("OLD"))
+            .unwrap_or(Map::new(&e));
         older.set(sym, records);
         e.storage().instance().set(&symbol_short!("OLD"), &older);
     }
@@ -77,8 +81,11 @@ impl MockReflector {
         }
         let lp: Map<Symbol, PriceData> = e.storage().instance().get(&symbol_short!("LP"))?;
         let last = lp.get(sym.clone())?;
-        let custom: Map<Symbol, Option<Vec<PriceData>>> =
-            e.storage().instance().get(&symbol_short!("OLD")).unwrap_or(Map::new(&e));
+        let custom: Map<Symbol, Option<Vec<PriceData>>> = e
+            .storage()
+            .instance()
+            .get(&symbol_short!("OLD"))
+            .unwrap_or(Map::new(&e));
         let older = match custom.get(sym.clone()) {
             Some(replaced) => replaced?,
             None => {
@@ -1727,8 +1734,9 @@ fn test_oracle_price_unavailable() {
 fn test_oracle_mock_has_the_shape_of_the_real_feed() {
     let e = Env::default();
     let mock = MockReflectorClient::new(&e, &e.register(MockReflector, ()));
-    let rsk = Asset::Other(symbol_short!("RSK"));
-    mock.set(&symbol_short!("RSK"), &(11 * PRICE_SCALE / 10), &PRICE_SCALE, &100_000u64);
+    let sym = symbol_short!("RSK");
+    let rsk = Asset::Other(sym.clone());
+    mock.set(&sym, &(11 * PRICE_SCALE / 10), &PRICE_SCALE, &100_000u64);
 
     let records = mock.prices(&rsk, &6u32).unwrap();
     assert_eq!(records.len(), 7);
@@ -1739,27 +1747,33 @@ fn test_oracle_mock_has_the_shape_of_the_real_feed() {
         assert_eq!(record.timestamp, 100_000 - i as u64 * 300);
     }
     assert_eq!(mock.prices(&rsk, &0u32), None);
-    assert_eq!(mock.prices(&Asset::Other(symbol_short!("NONE")), &6u32), None);
+    let unknown = Asset::Other(symbol_short!("NONE"));
+    assert_eq!(mock.prices(&unknown, &6u32), None);
 }
 
 #[test]
 fn test_oracle_mock_can_replace_the_older_records() {
     let e = Env::default();
     let mock = MockReflectorClient::new(&e, &e.register(MockReflector, ()));
-    let rsk = Asset::Other(symbol_short!("RSK"));
-    mock.set(&symbol_short!("RSK"), &PRICE_SCALE, &PRICE_SCALE, &100_000u64);
+    let sym = symbol_short!("RSK");
+    let rsk = Asset::Other(sym.clone());
+    mock.set(&sym, &PRICE_SCALE, &PRICE_SCALE, &100_000u64);
     let last = mock.lastprice(&rsk).unwrap();
 
-    let old = PriceData { price: 3 * PRICE_SCALE, timestamp: 90_000 };
-    mock.set_older(&symbol_short!("RSK"), &Some(vec![&e, old.clone()]));
-    assert_eq!(mock.prices(&rsk, &6u32).unwrap(), vec![&e, last.clone(), old]);
+    let old = PriceData {
+        price: 3 * PRICE_SCALE,
+        timestamp: 90_000,
+    };
+    mock.set_older(&sym, &Some(vec![&e, old.clone()]));
+    let records = mock.prices(&rsk, &6u32).unwrap();
+    assert_eq!(records, vec![&e, last.clone(), old]);
 
-    mock.set_older(&symbol_short!("RSK"), &None);
+    mock.set_older(&sym, &None);
     assert_eq!(mock.lastprice(&rsk).unwrap(), last);
     assert_eq!(mock.prices(&rsk, &6u32), None);
 
     // `set` brings the default records back.
-    mock.set(&symbol_short!("RSK"), &PRICE_SCALE, &PRICE_SCALE, &100_000u64);
+    mock.set(&sym, &PRICE_SCALE, &PRICE_SCALE, &100_000u64);
     assert_eq!(mock.prices(&rsk, &6u32).unwrap().len(), 7);
 }
 
@@ -1974,4 +1988,228 @@ fn test_event_burn_emitted() {
         }
         .to_xdr(&e, &vault_addr)],
     );
+}
+
+// ===========================================================================
+// Math overflow - an overflow is MathOverflow = #30, never a clamped value.
+// ===========================================================================
+
+/// Error #30 as a view with a plain return value gives it.
+fn view_error() -> soroban_sdk::Error {
+    soroban_sdk::Error::from_contract_error(VaultError::MathOverflow as u32)
+}
+
+#[test]
+fn test_share_math_overflow_returns_math_overflow() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    let max = i128::MAX;
+    let overflow = Err(Ok(VaultError::MathOverflow));
+    let view_overflow = Err(Ok(view_error()));
+
+    // Empty vault: `assets * (supply + 10^offset)` is over the limit.
+    assert_eq!(vault.try_deposit(&user, &max, &user), overflow);
+    assert_eq!(vault.try_withdraw(&user, &max, &user), overflow);
+    assert_eq!(vault.try_convert_to_shares(&max), view_overflow);
+    assert_eq!(vault.try_preview_deposit(&max), view_overflow);
+    assert_eq!(vault.try_preview_withdraw(&max), view_overflow);
+
+    // With assets in the vault: `shares * (assets + 1)` is over the limit.
+    let shares = vault.deposit(&user, &1_000_0000000i128, &user);
+    assert_eq!(vault.try_redeem(&user, &max, &user), overflow);
+    assert_eq!(vault.try_mint(&user, &max, &user), overflow);
+    assert_eq!(vault.try_convert_to_assets(&max), view_overflow);
+    assert_eq!(vault.try_preview_redeem(&max), view_overflow);
+    assert_eq!(vault.try_preview_mint(&max), view_overflow);
+
+    // A donation makes the shares of the holder too large to value.
+    sac.mint(&vault_addr, &10i128.pow(26));
+    assert_eq!(vault.try_max_withdraw(&user), view_overflow);
+
+    assert_eq!(vault.balance(&user), shares);
+    assert_eq!(vault.total_supply(), shares);
+}
+
+#[test]
+fn test_share_math_sum_overflow_returns_math_overflow() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    let view_overflow = Err(Ok(view_error()));
+
+    // The round-up term: `shares + 10^offset - 1` is over the limit.
+    assert_eq!(vault.try_preview_mint(&i128::MAX), view_overflow);
+
+    // The assets term: the balance of the vault is at the limit.
+    sac.mint(&vault_addr, &i128::MAX);
+    assert_eq!(vault.try_convert_to_shares(&1i128), view_overflow);
+}
+
+#[test]
+fn test_share_supply_overflow_returns_math_overflow() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    // The first deposit mints almost `i128::MAX` shares.
+    let assets = i128::MAX / 1_000;
+    sac.mint(&user, &assets);
+    vault.deposit(&user, &assets, &user);
+
+    assert_eq!(vault.try_convert_to_assets(&1i128), Err(Ok(view_error())));
+}
+
+#[test]
+fn test_offset_overflow_returns_math_overflow() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    let overflow = Err(Ok(VaultError::MathOverflow));
+    // 10^39 does not fit in an i128.
+    let mut cfg = vault.get_config();
+    cfg.decimals_offset = 39;
+    vault.set_config(&cfg);
+
+    assert_eq!(vault.try_share_value_safe(), overflow);
+    assert_eq!(vault.try_deposit(&user, &1_000i128, &user), overflow);
+    assert_eq!(vault.try_convert_to_shares(&1i128), Err(Ok(view_error())));
+}
+
+#[test]
+fn test_nav_overflow_returns_math_overflow() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    e.ledger().set_timestamp(100_000);
+    let risky_asset = e.register_stellar_asset_contract_v2(admin.clone());
+    let risky_addr = risky_asset.address();
+    let risky_sac = token::StellarAssetClient::new(&e, &risky_addr);
+    let mock_addr = e.register(MockReflector, ());
+    let mock = MockReflectorClient::new(&e, &mock_addr);
+    point_vault_at_mock(&e, &vault_addr, &token_addr, &risky_addr, &mock_addr);
+    let rsk = symbol_short!("RSK");
+    mock.set(&rsk, &PRICE_SCALE, &PRICE_SCALE, &100_000u64);
+    let overflow = Err(Ok(VaultError::MathOverflow));
+    let view_overflow = Err(Ok(view_error()));
+
+    // The sum of the legs: the base balance is at the limit, and the risky leg adds 10.
+    sac.mint(&vault_addr, &i128::MAX);
+    risky_sac.mint(&vault_addr, &10i128);
+    assert_eq!(vault.try_total_assets(), view_overflow);
+
+    // The value of one leg: `balance * price` is over the limit.
+    risky_sac.mint(&vault_addr, &10i128.pow(25));
+    assert_eq!(vault.try_total_assets(), view_overflow);
+    assert_eq!(vault.try_withdraw(&user, &1i128, &user), overflow);
+}
+
+#[test]
+fn test_fee_overflow_returns_math_overflow() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    vault.set_config(&fee_config(&e, &token_addr, 100, 2000));
+    let assets = 1_000_0000000i128;
+    vault.deposit(&user, &assets, &user);
+    let overflow = Err(Ok(VaultError::MathOverflow));
+
+    // The share price: `nav * 10^14` is over the limit. A deposit collects first.
+    sac.mint(&vault_addr, &10i128.pow(25));
+    assert_eq!(vault.try_collect_fees(), overflow);
+    assert_eq!(
+        vault.try_deposit(&user, &assets, &user),
+        Err(Ok(VaultError::MathOverflow))
+    );
+
+    // The management fee of one year: `nav * bps * seconds` is over the limit.
+    sac.mint(&vault_addr, &10i128.pow(30));
+    e.ledger().set_timestamp(31_536_000);
+    assert_eq!(vault.try_collect_fees(), overflow);
+
+    // `nav * bps` alone is over the limit.
+    sac.mint(&vault_addr, &10i128.pow(37));
+    assert_eq!(vault.try_collect_fees(), overflow);
+}
+
+#[test]
+fn test_fee_time_before_the_last_collect_returns_math_overflow() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, user);
+    e.ledger().set_timestamp(100_000);
+    vault.deposit(&user, &1_000_0000000i128, &user);
+
+    // The ledger time of a network never goes back. The test ledger can.
+    e.ledger().set_timestamp(99_999);
+    assert_eq!(vault.try_collect_fees(), Err(Ok(VaultError::MathOverflow)));
+}
+
+#[test]
+fn test_oracle_overflow_returns_math_overflow() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, _user);
+    e.ledger().set_timestamp(100_000);
+    let mock_addr = e.register(MockReflector, ());
+    let mock = MockReflectorClient::new(&e, &mock_addr);
+    let risky = Address::generate(&e);
+    point_vault_at_mock(&e, &vault_addr, &token_addr, &risky, &mock_addr);
+    let rsk = symbol_short!("RSK");
+    let overflow = Err(Ok(VaultError::MathOverflow));
+
+    // The sum of the records.
+    mock.set(&rsk, &10i128.pow(38), &10i128.pow(38), &100_000u64);
+    assert_eq!(vault.try_safe_price(&risky), overflow);
+
+    // The difference to the mean, in bps.
+    mock.set(&rsk, &10i128.pow(38), &1i128, &100_000u64);
+    assert_eq!(vault.try_safe_price(&risky), overflow);
+
+    // The mean times the limit in bps.
+    mock.set(&rsk, &10i128.pow(36), &10i128.pow(36), &100_000u64);
+    assert_eq!(vault.try_safe_price(&risky), overflow);
+
+    // The cross rate.
+    let price = 2 * 10i128.pow(24);
+    mock.set(&rsk, &price, &price, &100_000u64);
+    assert_eq!(vault.try_safe_price(&risky), overflow);
+}
+
+#[test]
+fn test_oracle_timestamp_after_the_ledger_time_returns_math_overflow() {
+    setup!(e, token_addr, sac, tc, vault_addr, vault, admin, op, _user);
+    e.ledger().set_timestamp(100_000);
+    let mock_addr = e.register(MockReflector, ());
+    let mock = MockReflectorClient::new(&e, &mock_addr);
+    let risky = Address::generate(&e);
+    point_vault_at_mock(&e, &vault_addr, &token_addr, &risky, &mock_addr);
+    let rsk = symbol_short!("RSK");
+    let xlm = symbol_short!("XLM");
+    let price = 2 * PRICE_SCALE;
+    let overflow = Err(Ok(VaultError::MathOverflow));
+
+    // The quote of the asset.
+    mock.set(&rsk, &price, &price, &100_001u64);
+    assert_eq!(vault.try_safe_price(&risky), overflow);
+
+    // The quote of the base.
+    mock.set(&rsk, &price, &price, &100_000u64);
+    mock.set(&xlm, &PRICE_SCALE, &PRICE_SCALE, &100_001u64);
+    assert_eq!(vault.try_safe_price(&risky), overflow);
+}
+
+#[test]
+fn test_strategy_cooldown_overflow_returns_math_overflow() {
+    let e = Env::default();
+    let f = setup_strategy(&e);
+    let vault = StrategyVaultContractClient::new(&e, &f.vault);
+    let path = Vec::new(&e);
+    let amount = 100_0000000i128;
+    let out = 50_0000000i128;
+    vault.deposit(&f.user, &1_000_0000000i128, &f.user);
+    MockRouterClient::new(&e, &f.router).set_out(&out);
+    let trade = |nonce: u64| {
+        vault.try_execute_strategy(
+            &f.op,
+            &f.router,
+            &f.base,
+            &f.risky,
+            &amount,
+            &out,
+            &nonce,
+            &200_000u64,
+            &path,
+        )
+    };
+
+    // The first trade sets the last trade time to 100_000.
+    assert_eq!(trade(0), Ok(Ok(())));
+    let mut cfg = vault.get_config();
+    cfg.cooldown_period = u64::MAX;
+    vault.set_config(&cfg);
+    assert_eq!(trade(1), Err(Ok(VaultError::MathOverflow)));
 }

@@ -14,7 +14,7 @@ mod test;
 
 use errors::VaultError;
 use floor::EpochState;
-use soroban_sdk::{contract, contractimpl, Address, Env, String, Vec};
+use soroban_sdk::{contract, contractimpl, panic_with_error, Address, Env, String, Vec};
 use stellar_contract_utils::pausable;
 use storage::StrategyConfig;
 
@@ -41,6 +41,14 @@ fn require_guardian_or_admin(e: &Env, caller: &Address) -> Result<(), VaultError
         Ok(())
     } else {
         Err(VaultError::UnauthorizedGuardian)
+    }
+}
+
+/// A view returns a plain value, so its error leaves as a contract error.
+fn value_or_panic<T>(e: &Env, result: Result<T, VaultError>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(err) => panic_with_error!(e, err),
     }
 }
 
@@ -91,7 +99,7 @@ impl StrategyVaultContract {
         // seeded to the baseline share price so deposits aren't treated as profit.
         storage::set_fee_recipient(&e, &admin);
         storage::set_last_fee_time(&e, e.ledger().timestamp());
-        storage::set_high_water_mark(&e, fees::baseline_share_price(config.decimals_offset));
+        storage::set_high_water_mark(&e, fees::baseline_share_price(config.decimals_offset)?);
         storage::set_name(&e, &name);
         storage::set_symbol(&e, &symbol);
         storage::set_decimals(&e, decimals);
@@ -270,23 +278,23 @@ impl StrategyVaultContract {
     /// Returns total assets held by the vault (real token balance).
     pub fn total_assets(e: Env) -> i128 {
         storage::bump_instance(&e);
-        vault::total_assets(&e)
+        value_or_panic(&e, vault::total_assets(&e))
     }
 
     /// Convert assets to shares (round down).
     pub fn convert_to_shares(e: Env, assets: i128) -> i128 {
         storage::bump_instance(&e);
-        let ta = vault::total_assets(&e);
+        let ta = value_or_panic(&e, vault::total_assets(&e));
         let ts = storage::get_total_shares(&e);
-        vault::assets_to_shares(&e, ta, ts, assets)
+        value_or_panic(&e, vault::assets_to_shares(&e, ta, ts, assets))
     }
 
     /// Convert shares to assets (round down).
     pub fn convert_to_assets(e: Env, shares: i128) -> i128 {
         storage::bump_instance(&e);
-        let ta = vault::total_assets(&e);
+        let ta = value_or_panic(&e, vault::total_assets(&e));
         let ts = storage::get_total_shares(&e);
-        vault::shares_to_assets(&e, ta, ts, shares)
+        value_or_panic(&e, vault::shares_to_assets(&e, ta, ts, shares))
     }
 
     pub fn max_deposit(_e: Env, _receiver: Address) -> i128 {
@@ -299,10 +307,10 @@ impl StrategyVaultContract {
 
     pub fn max_withdraw(e: Env, owner: Address) -> i128 {
         storage::bump_instance(&e);
-        let ta = vault::total_assets(&e);
+        let ta = value_or_panic(&e, vault::total_assets(&e));
         let ts = storage::get_total_shares(&e);
         let shares = storage::get_balance(&e, &owner);
-        vault::shares_to_assets(&e, ta, ts, shares)
+        value_or_panic(&e, vault::shares_to_assets(&e, ta, ts, shares))
     }
 
     pub fn max_redeem(e: Env, owner: Address) -> i128 {
@@ -313,33 +321,33 @@ impl StrategyVaultContract {
     /// Preview how many shares a deposit of `assets` would yield (round down).
     pub fn preview_deposit(e: Env, assets: i128) -> i128 {
         storage::bump_instance(&e);
-        let ta = vault::total_assets(&e);
+        let ta = value_or_panic(&e, vault::total_assets(&e));
         let ts = storage::get_total_shares(&e);
-        vault::assets_to_shares(&e, ta, ts, assets)
+        value_or_panic(&e, vault::assets_to_shares(&e, ta, ts, assets))
     }
 
     /// Preview how many shares are needed to withdraw `assets` (round up).
     pub fn preview_withdraw(e: Env, assets: i128) -> i128 {
         storage::bump_instance(&e);
-        let ta = vault::total_assets(&e);
+        let ta = value_or_panic(&e, vault::total_assets(&e));
         let ts = storage::get_total_shares(&e);
-        vault::assets_to_shares_round_up(&e, ta, ts, assets)
+        value_or_panic(&e, vault::assets_to_shares_round_up(&e, ta, ts, assets))
     }
 
     /// Preview how many assets redeeming `shares` would yield (round down).
     pub fn preview_redeem(e: Env, shares: i128) -> i128 {
         storage::bump_instance(&e);
-        let ta = vault::total_assets(&e);
+        let ta = value_or_panic(&e, vault::total_assets(&e));
         let ts = storage::get_total_shares(&e);
-        vault::shares_to_assets(&e, ta, ts, shares)
+        value_or_panic(&e, vault::shares_to_assets(&e, ta, ts, shares))
     }
 
     /// Preview how many assets are needed to mint `shares` (round up).
     pub fn preview_mint(e: Env, shares: i128) -> i128 {
         storage::bump_instance(&e);
-        let ta = vault::total_assets(&e);
+        let ta = value_or_panic(&e, vault::total_assets(&e));
         let ts = storage::get_total_shares(&e);
-        vault::shares_to_assets_round_up(&e, ta, ts, shares)
+        value_or_panic(&e, vault::shares_to_assets_round_up(&e, ta, ts, shares))
     }
 
     /// Deposit `assets` of the underlying token, mint shares to `receiver`.
@@ -357,10 +365,10 @@ impl StrategyVaultContract {
             return Err(VaultError::InvalidDepositAmount);
         }
 
-        let ta = vault::total_assets(&e);
+        let ta = vault::total_assets(&e)?;
         prepare_deposit(&e, ta)?;
         let ts = storage::get_total_shares(&e);
-        let shares = vault::assets_to_shares(&e, ta, ts, assets);
+        let shares = vault::assets_to_shares(&e, ta, ts, assets)?;
 
         if shares <= 0 {
             return Err(VaultError::InvalidDepositAmount);
@@ -388,9 +396,9 @@ impl StrategyVaultContract {
             return Err(VaultError::InvalidWithdrawAmount);
         }
 
-        let ta = vault::total_assets(&e);
+        let ta = vault::total_assets(&e)?;
         let ts = storage::get_total_shares(&e);
-        let shares_needed = vault::assets_to_shares_round_up(&e, ta, ts, assets);
+        let shares_needed = vault::assets_to_shares_round_up(&e, ta, ts, assets)?;
 
         vault::burn_shares(&e, &owner, shares_needed)?;
         vault::transfer_asset_out(&e, &receiver, assets);
@@ -413,9 +421,9 @@ impl StrategyVaultContract {
             return Err(VaultError::InvalidRedeemAmount);
         }
 
-        let ta = vault::total_assets(&e);
+        let ta = vault::total_assets(&e)?;
         let ts = storage::get_total_shares(&e);
-        let assets = vault::shares_to_assets(&e, ta, ts, shares);
+        let assets = vault::shares_to_assets(&e, ta, ts, shares)?;
 
         if assets <= 0 {
             return Err(VaultError::InvalidRedeemAmount);
@@ -446,13 +454,13 @@ impl StrategyVaultContract {
             return Err(VaultError::InvalidRedeemAmount);
         }
 
-        let ta = vault::total_assets(&e);
+        let ta = vault::total_assets(&e)?;
         if !floor::is_stopped_at(&e, ta)? {
             return Err(VaultError::StrategyNotStopped);
         }
 
         let ts = storage::get_total_shares(&e);
-        let value = vault::shares_to_assets(&e, ta, ts, shares);
+        let value = vault::shares_to_assets(&e, ta, ts, shares)?;
         let payout = vault::pay_in_kind(&e, &owner, shares, &receiver)?;
 
         events::withdraw(&e, &owner, &receiver, value, shares);
@@ -474,10 +482,10 @@ impl StrategyVaultContract {
             return Err(VaultError::InvalidMintAmount);
         }
 
-        let ta = vault::total_assets(&e);
+        let ta = vault::total_assets(&e)?;
         prepare_deposit(&e, ta)?;
         let ts = storage::get_total_shares(&e);
-        let assets_needed = vault::shares_to_assets_round_up(&e, ta, ts, shares);
+        let assets_needed = vault::shares_to_assets_round_up(&e, ta, ts, shares)?;
 
         if assets_needed <= 0 {
             return Err(VaultError::InvalidMintAmount);

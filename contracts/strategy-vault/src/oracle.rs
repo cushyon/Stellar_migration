@@ -89,14 +89,14 @@ pub fn get_safe_price(e: &Env, asset: &Address) -> Result<i128, VaultError> {
     let p_asset = client
         .lastprice(&Asset::Other(asset_sym.clone()))
         .ok_or(VaultError::PriceUnavailable)?;
-    if now.saturating_sub(p_asset.timestamp) > cfg.staleness {
+    if age(now, p_asset.timestamp)? > cfg.staleness {
         return Err(VaultError::OracleStale);
     }
 
     let p_base = client
         .lastprice(&Asset::Other(base_sym))
         .ok_or(VaultError::PriceUnavailable)?;
-    if now.saturating_sub(p_base.timestamp) > cfg.staleness {
+    if age(now, p_base.timestamp)? > cfg.staleness {
         return Err(VaultError::OracleStale);
     }
 
@@ -108,11 +108,20 @@ pub fn get_safe_price(e: &Env, asset: &Address) -> Result<i128, VaultError> {
     check_deviation(&client, &Asset::Other(asset_sym), p_asset.price, cfg.deviation_bps)?;
 
     // Cross-rate: asset-in-base, scaled. USD cancels.
-    let cross = p_asset.price.checked_mul(PRICE_SCALE).unwrap_or(i128::MAX) / p_base.price;
+    let cross = p_asset
+        .price
+        .checked_mul(PRICE_SCALE)
+        .ok_or(VaultError::MathOverflow)?
+        / p_base.price;
     if cross <= 0 {
         return Err(VaultError::PriceUnavailable);
     }
     Ok(cross)
+}
+
+/// Seconds since `timestamp`. A timestamp after the ledger time is an error.
+fn age(now: u64, timestamp: u64) -> Result<u64, VaultError> {
+    now.checked_sub(timestamp).ok_or(VaultError::MathOverflow)
 }
 
 /// Reject if `lastprice` deviates from the mean of recent `prices` by more than
@@ -133,15 +142,17 @@ fn check_deviation(
     }
     let mut sum: i128 = 0;
     for pd in history.iter() {
-        sum = sum.saturating_add(pd.price);
+        sum = sum.checked_add(pd.price).ok_or(VaultError::MathOverflow)?;
     }
     let mean = sum / n as i128;
     if mean <= 0 {
         return Ok(());
     }
     let diff = (lastprice - mean).abs();
-    let lhs = diff.checked_mul(10_000).unwrap_or(i128::MAX);
-    let rhs = mean.checked_mul(deviation_bps as i128).unwrap_or(i128::MAX);
+    let lhs = diff.checked_mul(10_000).ok_or(VaultError::MathOverflow)?;
+    let rhs = mean
+        .checked_mul(deviation_bps as i128)
+        .ok_or(VaultError::MathOverflow)?;
     if lhs > rhs {
         return Err(VaultError::OracleDeviation);
     }

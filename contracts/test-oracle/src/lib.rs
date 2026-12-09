@@ -88,7 +88,10 @@ impl TestOracle {
         }
         let last = e.ledger().timestamp().saturating_sub(cfg.age);
         let mut out = Vec::new(&e);
-        out.push_back(PriceData { price: cfg.price, timestamp: last });
+        out.push_back(PriceData {
+            price: cfg.price,
+            timestamp: last,
+        });
         for i in 1..=records {
             out.push_back(PriceData {
                 price: cfg.history,
@@ -148,6 +151,7 @@ mod test {
 
         assert!(oracle.lastprice(&tst).is_some());
         assert_eq!(oracle.prices(&tst, &6), None);
-        assert_eq!(oracle.prices(&Asset::Other(symbol_short!("XLM")), &6).unwrap().len(), 7);
+        let xlm = Asset::Other(symbol_short!("XLM"));
+        assert_eq!(oracle.prices(&xlm, &6).unwrap().len(), 7);
     }
 }

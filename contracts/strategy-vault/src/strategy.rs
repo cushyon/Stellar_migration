@@ -70,15 +70,17 @@ pub fn execute(
     }
 
     // 7. Cooldown.
-    let last_trade = storage::get_last_trade_time(e);
-    if now < last_trade + config.cooldown_period {
+    let cooldown_end = storage::get_last_trade_time(e)
+        .checked_add(config.cooldown_period)
+        .ok_or(VaultError::MathOverflow)?;
+    if now < cooldown_end {
         return Err(VaultError::CooldownNotElapsed);
     }
 
     let contract = e.current_contract_address();
     // NAV is oracle-valued; reverts here if the oracle is stale/deviating, so a
     // bad price can never be used to clear the floor check below.
-    let nav_before = vault::total_assets(e);
+    let nav_before = vault::total_assets(e)?;
     let value_before = floor::share_value_from_nav(e, nav_before)?;
 
     // 8. Swap through the router and measure realized output.
@@ -118,7 +120,7 @@ pub fn execute(
     //     may add risk once the strategy has stopped (value at or under the
     //     floor). A trade into the safe asset is always allowed. The floor
     //     ratchets up on a new high and never comes down.
-    let nav_after = vault::total_assets(e);
+    let nav_after = vault::total_assets(e)?;
     let value_after = floor::share_value_from_nav(e, nav_after)?;
     let adds_risk = token_out != config.safe_asset;
     floor::check_trade(e, adds_risk, value_before, value_after)?;

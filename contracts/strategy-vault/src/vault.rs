@@ -1,4 +1,4 @@
-use soroban_sdk::{panic_with_error, token, Address, Env, Vec};
+use soroban_sdk::{token, Address, Env, Vec};
 
 use crate::errors::VaultError;
 use crate::oracle::{self, PRICE_SCALE};
@@ -10,9 +10,28 @@ use crate::storage;
 /// `decimals_offset` gives the victim more share precision so their deposit
 /// cannot round to zero after a donation. `decimals_offset` is a deliberate
 /// security parameter - see `StrategyConfig`. PARAM: risk parameter, set per deployment.
-fn supply_offset(e: &Env) -> i128 {
+fn supply_offset(e: &Env) -> Result<i128, VaultError> {
     let offset = storage::get_config(e).decimals_offset;
-    10_i128.checked_pow(offset).unwrap_or(i128::MAX)
+    10_i128.checked_pow(offset).ok_or(VaultError::MathOverflow)
+}
+
+/// The share supply and the assets, each with its virtual offset.
+fn adjusted(e: &Env, total_assets: i128, total_supply: i128) -> Result<(i128, i128), VaultError> {
+    let supply = total_supply
+        .checked_add(supply_offset(e)?)
+        .ok_or(VaultError::MathOverflow)?;
+    let assets = total_assets
+        .checked_add(1)
+        .ok_or(VaultError::MathOverflow)?;
+    Ok((supply, assets))
+}
+
+/// `(numerator + denominator - 1) / denominator`: the division rounds up.
+fn div_round_up(numerator: i128, denominator: i128) -> Result<i128, VaultError> {
+    let rounded = numerator
+        .checked_add(denominator - 1)
+        .ok_or(VaultError::MathOverflow)?;
+    Ok(rounded / denominator)
 }
 
 // ---------------------------------------------------------------------------
@@ -22,37 +41,63 @@ fn supply_offset(e: &Env) -> i128 {
 // ---------------------------------------------------------------------------
 
 /// Convert assets → shares, rounding DOWN (used for deposit).
-pub fn assets_to_shares(e: &Env, total_assets: i128, total_supply: i128, assets: i128) -> i128 {
-    let adjusted_supply = total_supply + supply_offset(e);
-    let adjusted_assets = total_assets + 1;
+pub fn assets_to_shares(
+    e: &Env,
+    total_assets: i128,
+    total_supply: i128,
+    assets: i128,
+) -> Result<i128, VaultError> {
+    let (adjusted_supply, adjusted_assets) = adjusted(e, total_assets, total_supply)?;
     // shares = assets * adjusted_supply / adjusted_assets  (round down)
-    assets.checked_mul(adjusted_supply).unwrap_or(i128::MAX) / adjusted_assets
+    let numerator = assets
+        .checked_mul(adjusted_supply)
+        .ok_or(VaultError::MathOverflow)?;
+    Ok(numerator / adjusted_assets)
 }
 
 /// Convert shares → assets, rounding DOWN (used for redeem).
-pub fn shares_to_assets(e: &Env, total_assets: i128, total_supply: i128, shares: i128) -> i128 {
-    let adjusted_supply = total_supply + supply_offset(e);
-    let adjusted_assets = total_assets + 1;
+pub fn shares_to_assets(
+    e: &Env,
+    total_assets: i128,
+    total_supply: i128,
+    shares: i128,
+) -> Result<i128, VaultError> {
+    let (adjusted_supply, adjusted_assets) = adjusted(e, total_assets, total_supply)?;
     // assets = shares * adjusted_assets / adjusted_supply  (round down)
-    shares.checked_mul(adjusted_assets).unwrap_or(i128::MAX) / adjusted_supply
+    let numerator = shares
+        .checked_mul(adjusted_assets)
+        .ok_or(VaultError::MathOverflow)?;
+    Ok(numerator / adjusted_supply)
 }
 
 /// Convert assets → shares, rounding UP (used for withdraw - user burns more shares).
-pub fn assets_to_shares_round_up(e: &Env, total_assets: i128, total_supply: i128, assets: i128) -> i128 {
-    let adjusted_supply = total_supply + supply_offset(e);
-    let adjusted_assets = total_assets + 1;
+pub fn assets_to_shares_round_up(
+    e: &Env,
+    total_assets: i128,
+    total_supply: i128,
+    assets: i128,
+) -> Result<i128, VaultError> {
+    let (adjusted_supply, adjusted_assets) = adjusted(e, total_assets, total_supply)?;
     // ceil(assets * adjusted_supply / adjusted_assets)
-    let numerator = assets.checked_mul(adjusted_supply).unwrap_or(i128::MAX);
-    (numerator + adjusted_assets - 1) / adjusted_assets
+    let numerator = assets
+        .checked_mul(adjusted_supply)
+        .ok_or(VaultError::MathOverflow)?;
+    div_round_up(numerator, adjusted_assets)
 }
 
 /// Convert shares → assets, rounding UP (used for mint - user pays more assets).
-pub fn shares_to_assets_round_up(e: &Env, total_assets: i128, total_supply: i128, shares: i128) -> i128 {
-    let adjusted_supply = total_supply + supply_offset(e);
-    let adjusted_assets = total_assets + 1;
+pub fn shares_to_assets_round_up(
+    e: &Env,
+    total_assets: i128,
+    total_supply: i128,
+    shares: i128,
+) -> Result<i128, VaultError> {
+    let (adjusted_supply, adjusted_assets) = adjusted(e, total_assets, total_supply)?;
     // ceil(shares * adjusted_assets / adjusted_supply)
-    let numerator = shares.checked_mul(adjusted_assets).unwrap_or(i128::MAX);
-    (numerator + adjusted_supply - 1) / adjusted_supply
+    let numerator = shares
+        .checked_mul(adjusted_assets)
+        .ok_or(VaultError::MathOverflow)?;
+    div_round_up(numerator, adjusted_supply)
 }
 
 // ---------------------------------------------------------------------------
@@ -72,7 +117,7 @@ pub fn shares_to_assets_round_up(e: &Env, total_assets: i128, total_supply: i128
 /// be computed and the call reverts - a documented limitation (Decision 7 /
 /// architecture caveat: no continuous guarantee under keeper downtime or
 /// market gaps).
-pub fn total_assets(e: &Env) -> i128 {
+pub fn total_assets(e: &Env) -> Result<i128, VaultError> {
     let base = storage::get_asset(e);
     let contract = e.current_contract_address();
     let mut nav = token::Client::new(e, &base).balance(&contract);
@@ -86,15 +131,12 @@ pub fn total_assets(e: &Env) -> i128 {
         if bal > 0 {
             // The vault never accepts an executor-supplied price; reverts on a
             // stale/deviating/unavailable oracle.
-            let price = match oracle::get_safe_price(e, &token_addr) {
-                Ok(p) => p,
-                Err(err) => panic_with_error!(e, err),
-            };
-            let value = bal.checked_mul(price).unwrap_or(i128::MAX) / PRICE_SCALE;
-            nav = nav.saturating_add(value);
+            let price = oracle::get_safe_price(e, &token_addr)?;
+            let value = bal.checked_mul(price).ok_or(VaultError::MathOverflow)? / PRICE_SCALE;
+            nav = nav.checked_add(value).ok_or(VaultError::MathOverflow)?;
         }
     }
-    nav
+    Ok(nav)
 }
 
 // ---------------------------------------------------------------------------
@@ -136,7 +178,9 @@ pub fn pay_in_kind(
     receiver: &Address,
 ) -> Result<Vec<(Address, i128)>, VaultError> {
     let contract = e.current_contract_address();
-    let supply = storage::get_total_shares(e) + supply_offset(e);
+    let supply = storage::get_total_shares(e)
+        .checked_add(supply_offset(e)?)
+        .ok_or(VaultError::MathOverflow)?;
 
     let mut tokens = Vec::from_array(e, [storage::get_asset(e)]);
     for token_addr in storage::get_config(e).allowed_tokens.iter() {
