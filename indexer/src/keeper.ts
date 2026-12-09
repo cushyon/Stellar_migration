@@ -87,7 +87,7 @@ export async function runKeeper(log?: Log): Promise<void> {
     ? [{ key: "unconfirmed_trade", message: `a trade was sent but not confirmed: tx ${pending.txHash ?? "unknown"}` }]
     : [];
 
-  const risk = await takeRiskSnapshot(vault, log, extraAlerts);
+  const risk = await takeRiskSnapshot(vault, log, extraAlerts, ["unconfirmed_trade"]);
   if (risk.paused) return hold(vault, "vault is paused", log);
   if (!risk.oracleOk) return hold(vault, "oracle unavailable", log);
   if (risk.supply === 0n) return hold(vault, "vault has no shares", log);

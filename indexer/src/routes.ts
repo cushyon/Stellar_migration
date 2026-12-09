@@ -10,8 +10,6 @@ import { prisma } from "./db.js";
 import { claimMessage, claimReferral, getOrCreateCode, referralSummary } from "./referral.js";
 
 export async function registerRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/health", async () => ({ ok: true }));
-
   // TVL, allocation split, performance (latest snapshot).
   app.get("/vaults/:id/stats", async (req, reply) => {
     const { id } = req.params as { id: string };

@@ -200,3 +200,24 @@ model ReferralReward {
   @@index([vault, referrer, status])
   @@map("referral_reward")
 }
+
+/// Last result of each step of the cycle. The row `cycle` is the heartbeat:
+/// its `last_ok_at` is the end of the last cycle.
+model CycleStep {
+  step                String    @id
+  lastOkAt            DateTime? @map("last_ok_at")
+  lastErrorAt         DateTime? @map("last_error_at")
+  lastError           String?   @map("last_error")
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+
+  @@map("cycle_step")
+}
+
+/// One row: the process that runs the cycle now.
+model CycleLease {
+  id        Int      @id @default(1)
+  holder    String
+  expiresAt DateTime @map("expires_at")
+
+  @@map("cycle_lease")
+}

@@ -49,7 +49,8 @@ export interface RiskPicture {
 export async function takeRiskSnapshot(
   vault: string,
   log?: { info: (m: string) => void; warn: (m: string) => void; error: (m: string) => void },
-  extraAlerts: Alert[] = []
+  extraAlerts: Alert[] = [],
+  extraEvaluated: string[] = []
 ): Promise<RiskPicture> {
   const alerts: Alert[] = [];
 
@@ -133,7 +134,10 @@ export async function takeRiskSnapshot(
   });
 
   // The risk alerts of this cycle, plus the ones the caller passed in.
-  await notifyAlerts(vault, alerts.concat(extraAlerts), log);
+  // Without the oracle the floor alerts are not checked, so they keep their state.
+  const evaluated = new Set(["oracle", "paused", "no_shares", "epoch_not_started", ...extraEvaluated]);
+  if (oracleOk) evaluated.add("floor_reached").add("cushion");
+  await notifyAlerts(vault, alerts.concat(extraAlerts), evaluated, log);
 
   if (alerts.length > 0) log?.warn(`[risk] ${vault}: ${alerts.map((a) => a.message).join(" | ")}`);
   else {

@@ -54,6 +54,12 @@ export interface Config {
     timeoutMs: number;
     repeatMinutes: number;
   };
+  /// A threshold with no value turns its feature off. That is possible on testnet only.
+  cycle: {
+    alertFailedCycles: number | undefined;
+    healthStaleSeconds: number | undefined;
+    maxSeconds: number | undefined;
+  };
   warnings: string[];
 }
 
@@ -169,6 +175,20 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     if (fault === undefined) return value;
     strict(`${name} ${fault}.`, USES_DEFAULT);
     return rule.fallback;
+  };
+
+  const threshold = (name: string, feature: string): number | undefined => {
+    const raw = text(name);
+    if (raw === undefined) {
+      if (mainnet) problems.push(`${name} has no value. On mainnet each risk parameter needs an explicit value.`);
+      else warnings.push(`${name} has no value. ${feature} is off.`);
+      return undefined;
+    }
+    if (!/^[1-9][0-9]*$/.test(raw)) {
+      strict(`${name} must be a whole number, 1 or more.`, ` ${feature} is off.`);
+      return undefined;
+    }
+    return Number(raw);
   };
 
   const flag = (name: string): boolean => {
@@ -399,6 +419,19 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     repeatMinutes: number("ALERT_REPEAT_MINUTES", { fallback: 60, min: 0 }),
   };
 
+  const WATCHDOG = "The watchdog";
+  // PARAM: risk parameter, set per deployment.
+  const cycle = {
+    alertFailedCycles: threshold("ALERT_FAILED_CYCLES", "The alert cycle_failing"),
+    healthStaleSeconds: threshold("HEALTH_STALE_SECONDS", "The 503 answer of /health for old data"),
+    maxSeconds: threshold("CYCLE_MAX_SECONDS", WATCHDOG),
+  };
+  // The watchdog must not stop a cycle that waits for the confirmation of a trade.
+  if (cycle.maxSeconds !== undefined && cycle.maxSeconds * 1000 <= keeper.confirmTimeoutMs) {
+    strict("CYCLE_MAX_SECONDS must be longer than KEEPER_CONFIRM_TIMEOUT_MS.", ` ${WATCHDOG} is off.`);
+    if (!mainnet) cycle.maxSeconds = undefined;
+  }
+
   if (problems.length > 0) throw new ConfigError(problems);
 
   return {
@@ -417,6 +450,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     keeper,
     referral,
     alerts,
+    cycle,
     warnings,
   };
 }
@@ -431,7 +465,8 @@ function hostOf(url: string): string {
 
 /// Lines for the start log. No secret: a URL shows only its host.
 export function describeConfig(config: Config): string[] {
-  const { keeper, alerts, poolAlign } = config;
+  const { keeper, alerts, poolAlign, cycle } = config;
+  const orOff = (value: number | undefined, unit: string) => (value === undefined ? "off" : `${value} ${unit}`);
   return [
     `network ${config.network}, RPC host ${hostOf(config.rpcUrl)}, RPC timeout ${config.rpcTimeoutMs} ms`,
     `vault ${config.vaultId}, base asset ${config.baseAssetId}, ` +
@@ -442,5 +477,7 @@ export function describeConfig(config: Config): string[] {
     `pool alignment ${poolAlign.enabled ? "on" : "off"}, alert label ${alerts.label}, ` +
       `Telegram ${alerts.telegramBotToken && alerts.telegramChatId ? "set" : "not set"}, ` +
       `webhook ${alerts.webhookUrl ? "set" : "not set"}`,
+    `alert cycle_failing after ${orOff(cycle.alertFailedCycles, "failed cycles")}, ` +
+      `/health 503 after ${orOff(cycle.healthStaleSeconds, "s")}, watchdog after ${orOff(cycle.maxSeconds, "s")}`,
   ];
 }

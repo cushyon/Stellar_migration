@@ -43,9 +43,14 @@ function mainnetEnv(extra: Env = {}): Env {
     KEEPER_CUSHION_ALERT_PCT: "0.5",
     REFERRAL_REFERRER_SHARE_BPS: "6",
     ALERT_WEBHOOK_URL: "https://hooks.example.invalid/some-key",
+    ALERT_FAILED_CYCLES: "7",
+    HEALTH_STALE_SECONDS: "8",
+    CYCLE_MAX_SECONDS: "90",
     ...extra,
   };
 }
+
+const THRESHOLDS: Env = { ALERT_FAILED_CYCLES: "3", HEALTH_STALE_SECONDS: "300", CYCLE_MAX_SECONDS: "600" };
 
 function problemsOf(env: Env): readonly string[] {
   try {
@@ -154,7 +159,9 @@ describe("testnet", () => {
 
   test("no alert channel gives a warning", () => {
     assert.equal(mentions(loadConfig(testnetEnv()).warnings, "No alert channel").length, 1);
-    const withChannel = loadConfig(testnetEnv({ ALERT_TELEGRAM_BOT_TOKEN: "token", ALERT_TELEGRAM_CHAT_ID: "1" }));
+    const withChannel = loadConfig(
+      testnetEnv({ ALERT_TELEGRAM_BOT_TOKEN: "token", ALERT_TELEGRAM_CHAT_ID: "1", ...THRESHOLDS })
+    );
     assert.deepEqual(withChannel.warnings, []);
   });
 
@@ -277,6 +284,9 @@ describe("mainnet", () => {
       "KEEPER_FEE_STROOPS",
       "KEEPER_CUSHION_ALERT_PCT",
       "REFERRAL_REFERRER_SHARE_BPS",
+      "ALERT_FAILED_CYCLES",
+      "HEALTH_STALE_SECONDS",
+      "CYCLE_MAX_SECONDS",
     ];
     for (const name of params) {
       const problems = problemsOf(mainnetEnv({ [name]: undefined }));
@@ -324,13 +334,16 @@ describe("mainnet", () => {
       "KEEPER_CUSHION_ALERT_PCT",
       "REFERRAL_REFERRER_SHARE_BPS",
       "No alert channel",
+      "ALERT_FAILED_CYCLES",
+      "HEALTH_STALE_SECONDS",
+      "CYCLE_MAX_SECONDS",
     ]) {
       assert.equal(mentions(problems, name).length, 1, `one problem for ${name}`);
     }
-    assert.equal(problems.length, 16);
+    assert.equal(problems.length, 19);
     const error = new ConfigError(problems);
-    assert.equal(error.message.split("\n").length, 17);
-    assert.match(error.message, /^The configuration is refused\. Problems: 16\.\n- /);
+    assert.equal(error.message.split("\n").length, 20);
+    assert.match(error.message, /^The configuration is refused\. Problems: 19\.\n- /);
   });
 });
 
@@ -456,8 +469,16 @@ describe("a fault on testnet", () => {
     assert.equal(config.keeper.engineUrl, "http://engine.private.invalid:8000");
     assert.equal(config.poolAlign.enabled, true);
     assert.equal(config.startLedger, 5895834);
-    assert.equal(config.warnings.length, 3);
-    for (const name of ["STELLAR_NETWORK", "STRATEGY_ENGINE_URL", "No alert channel"]) {
+    assert.deepEqual(config.cycle, { alertFailedCycles: undefined, healthStaleSeconds: undefined, maxSeconds: undefined });
+    assert.equal(config.warnings.length, 6);
+    for (const name of [
+      "STELLAR_NETWORK",
+      "STRATEGY_ENGINE_URL",
+      "No alert channel",
+      "ALERT_FAILED_CYCLES",
+      "HEALTH_STALE_SECONDS",
+      "CYCLE_MAX_SECONDS",
+    ]) {
       assert.equal(mentions(config.warnings, name).length, 1, `one warning for ${name}`);
     }
   });
@@ -478,6 +499,7 @@ describe("a fault on testnet", () => {
         KEEPER_OPERATOR_PUBLIC: account,
         KEEPER_OPERATOR_SECRET: Keypair.random().secret(),
         ALERT_WEBHOOK_URL: "https://hooks.example.invalid/some-key",
+        ...THRESHOLDS,
       })
     );
     assert.equal(config.rpcUrl, "ftp://rpc.example.invalid");
@@ -512,6 +534,33 @@ describe("a fault on testnet", () => {
       "VAULT_CONTRACT_ID has no value.",
       "BASE_ASSET_ID has no value.",
     ]);
+  });
+});
+
+describe("the cycle thresholds", () => {
+  test("with a value, each threshold is on", () => {
+    assert.deepEqual(loadConfig(testnetEnv(THRESHOLDS)).cycle, {
+      alertFailedCycles: 3,
+      healthStaleSeconds: 300,
+      maxSeconds: 600,
+    });
+  });
+
+  test("on testnet a threshold with no value or a wrong value is off, with one warning", () => {
+    const config = loadConfig(testnetEnv({ ALERT_FAILED_CYCLES: "0", HEALTH_STALE_SECONDS: "abc" }));
+    assert.deepEqual(config.cycle, { alertFailedCycles: undefined, healthStaleSeconds: undefined, maxSeconds: undefined });
+    for (const name of ["ALERT_FAILED_CYCLES", "HEALTH_STALE_SECONDS", "CYCLE_MAX_SECONDS"]) {
+      assert.equal(mentions(config.warnings, name).length, 1, `one warning for ${name}`);
+    }
+  });
+
+  test("the watchdog must be longer than the wait for a trade confirmation", () => {
+    const short = { CYCLE_MAX_SECONDS: "60", KEEPER_CONFIRM_TIMEOUT_MS: "60000" };
+    assert.deepEqual(problemsOf(mainnetEnv(short)), ["CYCLE_MAX_SECONDS must be longer than KEEPER_CONFIRM_TIMEOUT_MS."]);
+    const config = loadConfig(testnetEnv(short));
+    assert.equal(config.cycle.maxSeconds, undefined);
+    assert.equal(mentions(config.warnings, "CYCLE_MAX_SECONDS").length, 1);
+    assert.equal(loadConfig(mainnetEnv({ ...short, CYCLE_MAX_SECONDS: "61" })).cycle.maxSeconds, 61);
   });
 });
 

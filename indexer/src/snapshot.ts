@@ -6,7 +6,7 @@ import { config } from "./config.js";
 /// Read live vault metrics via RPC and persist a snapshot. NAV comes from the
 /// vault's own `total_assets` (the multi-asset chokepoint), so TVL and the
 /// allocation split reconcile with the contract by construction.
-export async function takeSnapshot(log?: { info: (m: string) => void; warn: (m: string) => void }): Promise<void> {
+export async function takeSnapshot(log?: { info: (m: string) => void; warn: (m: string) => void }): Promise<boolean> {
   const ledger = await latestLedger();
 
   // NAV, supply and balance must describe the same moment, or the share price
@@ -22,7 +22,7 @@ export async function takeSnapshot(log?: { info: (m: string) => void; warn: (m: 
     baseBal = read.value.baseBal;
   } catch (e) {
     log?.warn(`[snapshot] skipped this cycle: ${(e as Error).message}`);
-    return;
+    return false;
   }
   // Non-base value in base = NAV − base balance (already oracle-valued inside NAV).
   const riskyValue = nav - baseBal > 0n ? nav - baseBal : 0n;
@@ -45,4 +45,5 @@ export async function takeSnapshot(log?: { info: (m: string) => void; warn: (m: 
     },
   });
   log?.info(`[snapshot] nav=${nav} shares=${totalShares} ledger=${ledger}`);
+  return true;
 }

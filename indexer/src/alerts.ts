@@ -1,5 +1,6 @@
 import { prisma } from "./db.js";
 import { config } from "./config.js";
+import { planAlerts } from "./alertPlan.js";
 
 /// An alert has a stable `key`, so the same problem is one alert whatever the
 /// numbers in its message say. A cycle reports every alert that is true now.
@@ -13,44 +14,34 @@ type Log = { info: (m: string) => void; warn: (m: string) => void; error: (m: st
 /// Compare the alerts of this cycle with the ones that are open, then send what
 /// changed: a new alert, a reminder after `ALERT_REPEAT_MINUTES`, or a message
 /// when an alert clears. A channel that fails never stops the cycle.
-export async function notifyAlerts(vault: string, alerts: Alert[], log?: Log): Promise<void> {
+export async function notifyAlerts(
+  vault: string,
+  alerts: Alert[],
+  evaluated: ReadonlySet<string>,
+  log?: Log
+): Promise<void> {
   const open = await prisma.alertState.findMany({ where: { vault, active: true } });
-  const openByKey = new Map(open.map((row) => [row.key, row]));
   const now = new Date();
-  const repeatMs = config.alerts.repeatMinutes * 60_000;
 
-  for (const alert of alerts) {
-    const id = `${vault}:${alert.key}`;
-    const existing = openByKey.get(alert.key);
-
-    if (!existing) {
+  for (const action of planAlerts(open, alerts, evaluated, now, config.alerts.repeatMinutes * 60_000)) {
+    const { key, message } = action;
+    const id = `${vault}:${key}`;
+    if (action.kind === "open") {
       await prisma.alertState.upsert({
         where: { id },
-        create: { id, vault, key: alert.key, message: alert.message, active: true, lastSentAt: now },
-        update: { message: alert.message, active: true, firstSeenAt: now, lastSentAt: now, resolvedAt: null },
+        create: { id, vault, key, message, active: true, lastSentAt: now },
+        update: { message, active: true, firstSeenAt: now, lastSentAt: now, resolvedAt: null },
       });
-      await send(`ALERT ${alert.key}: ${alert.message}`, vault, log);
-      continue;
-    }
-
-    const due = !existing.lastSentAt || now.getTime() - existing.lastSentAt.getTime() >= repeatMs;
-    if (due) {
-      const since = Math.round((now.getTime() - existing.firstSeenAt.getTime()) / 60_000);
-      await prisma.alertState.update({ where: { id }, data: { message: alert.message, lastSentAt: now } });
-      await send(`STILL OPEN ${alert.key} (${since} min): ${alert.message}`, vault, log);
+      await send(`ALERT ${key}: ${message}`, vault, log);
+    } else if (action.kind === "remind") {
+      await prisma.alertState.update({ where: { id }, data: { message, lastSentAt: now } });
+      await send(`STILL OPEN ${key} (${action.openMinutes} min): ${message}`, vault, log);
+    } else if (action.kind === "update") {
+      await prisma.alertState.update({ where: { id }, data: { message } });
     } else {
-      await prisma.alertState.update({ where: { id }, data: { message: alert.message } });
+      await prisma.alertState.update({ where: { id }, data: { active: false, resolvedAt: now } });
+      await send(`CLEARED ${key}: ${message}`, vault, log);
     }
-    openByKey.delete(alert.key);
-  }
-
-  // Whatever stayed in the map is not true any more.
-  for (const [key, row] of openByKey) {
-    await prisma.alertState.update({
-      where: { id: row.id },
-      data: { active: false, resolvedAt: now },
-    });
-    await send(`CLEARED ${key}: ${row.message}`, vault, log);
   }
 }
 
