@@ -1,137 +1,159 @@
 "use client";
 
-import type { StrategyRun, VaultRisk } from "@/services/indexer";
-import { keeperRunText } from "@/content/customerText";
-import { keeperRunResult } from "@/lib/contractErrorTable";
-import { formatAmount } from "@/lib/format";
+import { ExternalLink } from "lucide-react";
+import type { StrategyRun } from "@/services/indexer";
+import { keeperRunText, readText, strategyActivityText, timeAgoText } from "@/content/customerText";
+import type { ActivityRow, ActivityTone } from "@/lib/vaultEventRows";
 import { explorerTxUrl } from "@/config/networkConfig";
 
-function actionLabel(action: StrategyRun["action"], symbol: string, safeSymbol: string): string {
-  if (action === "buy_risky") return `Buy ${symbol} with ${safeSymbol}`;
-  if (action === "sell_risky") return `Sell ${symbol} for ${safeSymbol}`;
-  return "Hold";
-}
-
-const STATUS_STYLE: Record<StrategyRun["status"], string> = {
-  submitted: "text-green-400",
-  rejected: "text-red-400",
-  unknown: "text-yellow-400",
-  skipped: "text-gray-500",
+const TONE_STYLE: Record<ActivityTone, string> = {
+  done: "text-green-400",
+  refused: "text-red-400",
+  waiting: "text-yellow-400",
+  neutral: "text-gray-400",
 };
+
+export function TxLink({ hash }: { hash: string }) {
+  return (
+    <a
+      href={explorerTxUrl(hash)}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={keeperRunText.viewTransaction}
+      title={keeperRunText.viewTransaction}
+      className="shrink-0 rounded-full p-1.5 text-gray-400 transition-colors hover:bg-[#2a3142] hover:text-gray-100"
+    >
+      <ExternalLink size={14} aria-hidden />
+    </a>
+  );
+}
 
 function timeAgo(iso: string): string {
   const minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 1) return timeAgoText.justNow;
+  if (minutes < 60) return timeAgoText.minutes(minutes);
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  return `${Math.round(hours / 24)} d ago`;
+  if (hours < 24) return timeAgoText.hours(hours);
+  return timeAgoText.days(Math.round(hours / 24));
+}
+
+/** The "Show older" pill, with its states. */
+export function ShowOlder({
+  loading,
+  failed,
+  onClick,
+}: {
+  loading: boolean;
+  failed: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <div className="mt-3 flex flex-col items-center gap-1">
+      <button
+        onClick={onClick}
+        disabled={loading}
+        className="rounded-full bg-[#2a3142] px-3 py-1 text-xs text-gray-200 transition-colors hover:bg-[#343c52] disabled:opacity-50"
+      >
+        {loading ? readText.loading : strategyActivityText.showOlder}
+      </button>
+      {failed && <p className="text-center text-xs text-gray-400">{strategyActivityText.olderUnavailable}</p>}
+    </div>
+  );
 }
 
 /**
- * What the strategy did, and whether the vault let it. Rows come from the
- * keeper: every cycle is recorded, including the ones that traded nothing, so a
- * quiet strategy can be told apart from a strategy that never ran.
+ * What the strategy did. Each trade comes from its onchain event, with its transaction. A keeper
+ * attempt with no event (refused, or sent and not confirmed) shows between them. When the list of
+ * onchain trades is not available, the rows of the keeper show.
  */
 export function StrategyActivity({
-  runs,
-  risk,
-  symbol,
-  safeSymbol,
-  decimals,
+  rows,
+  loading,
+  latestRun,
+  indexerUp,
+  more = false,
+  loadingOlder = false,
+  olderFailed = false,
+  onLoadOlder,
 }: {
-  runs: StrategyRun[];
-  risk: VaultRisk | null;
-  symbol: string;
-  safeSymbol: string;
-  decimals: number;
+  rows: ActivityRow[];
+  /** True until the list of onchain trades answered or failed. */
+  loading: boolean;
+  latestRun: StrategyRun | null;
+  /** False when the indexer is down, null before its first answer. */
+  indexerUp: boolean | null;
+  /** True when older onchain trades exist. */
+  more?: boolean;
+  loadingOlder?: boolean;
+  olderFailed?: boolean;
+  onLoadOlder?: () => void;
 }) {
-  // A cycle that trades nothing is operator detail. Show the trades and the
-  // refusals, and say when the strategy last looked at the vault.
-  const trades = runs.filter((run) => run.action !== "hold").slice(0, 8);
-  // The risk snapshot is written every cycle, so it says when the strategy last looked.
-  const lastCheck = risk?.ts ?? null;
-  // The header stays empty while everything is normal. It speaks only when
-  // the vault is paused, the price feed is down, or the strategy has stopped.
-  const warnings: { text: string; tone: string }[] = [];
-  if (risk?.paused) warnings.push({ text: "Vault paused", tone: "text-yellow-400" });
-  if (risk && !risk.oracleOk) warnings.push({ text: "Price feed unavailable", tone: "text-red-400" });
-  if (risk?.stopped) warnings.push({ text: "Strategy stopped at the floor", tone: "text-red-400" });
-
+  // The newest keeper row of any kind, hold included, says when the strategy last looked.
+  const lastCheck = latestRun?.ts ?? null;
+  // The state of the vault is in the notice over the form, read onchain. This card shows trades only.
   return (
-    <div className="rounded border border-neutral-800 bg-neutral-900 p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-lg font-semibold">Strategy activity</h3>
-        {warnings.length > 0 && (
-          <div className="flex flex-wrap items-center gap-3 text-xs">
-            {warnings.map((w) => (
-              <span key={w.text} className={w.tone}>
-                {w.text}
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
+    <div className="rounded-[20px] bg-neutral-900 p-5">
+      <h3 className="text-lg font-semibold">{strategyActivityText.title}</h3>
 
       {lastCheck && (
-        <p className="mt-2 text-xs text-gray-500">
-          Strategy last checked the vault {timeAgo(lastCheck)}.
-        </p>
+        <p className="mt-2 text-xs text-gray-500">{strategyActivityText.lastCheck(timeAgo(lastCheck))}</p>
       )}
 
-      {trades.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="mt-3 text-sm text-gray-400">
-          No trade recorded yet.
+          {indexerUp === false
+            ? strategyActivityText.notAvailable
+            : loading || indexerUp == null
+              ? readText.loading
+              : strategyActivityText.noTrade}
         </p>
       ) : (
-        <div className="mt-3 overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs text-gray-500">
-              <tr>
-                <th className="pb-2 pr-4 font-normal">When</th>
-                <th className="pb-2 pr-4 font-normal">Action</th>
-                <th className="pb-2 pr-4 font-normal">{symbol} share: before → target</th>
-                <th className="pb-2 pr-4 font-normal">Size</th>
-                <th className="pb-2 font-normal">Result</th>
-              </tr>
-            </thead>
-            <tbody>
-              {trades.map((run) => (
-                <tr key={run.id} className="border-t border-neutral-800">
-                  <td className="py-2 pr-4 text-gray-400">{timeAgo(run.ts)}</td>
-                  <td className="py-2 pr-4">{actionLabel(run.action, symbol, safeSymbol)}</td>
-                  <td className="py-2 pr-4 text-gray-400">
-                    {run.targetRiskyPct != null
-                      ? `${run.actualRiskyPct != null ? `${run.actualRiskyPct.toFixed(1)}% → ` : ""}${run.targetRiskyPct.toFixed(1)}%`
-                      : "-"}
-                  </td>
-                  <td className="py-2 pr-4 text-gray-400">
-                    {/* amount_in is in the token sold: the safe asset on a buy, the risky asset on a sale */}
-                    {run.amountIn
-                      ? `${formatAmount(run.amountIn, decimals)} ${run.action === "buy_risky" ? safeSymbol : symbol}`
-                      : "-"}
-                  </td>
-                  <td className={`py-2 ${STATUS_STYLE[run.status] ?? "text-gray-400"}`}>
-                    {keeperRunResult(run.status, run.errorCode)}
-                    {run.txHash && (
-                      <>
-                        {" "}
-                        <a
-                          href={explorerTxUrl(run.txHash)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="underline"
-                        >
-                          {keeperRunText.viewTransaction}
-                        </a>
-                      </>
-                    )}
-                  </td>
+        <>
+          {/* Under sm: one compact row for each trade, no table. A result that does not fit next to
+              the action goes to its own line, so that no text is cut. */}
+          <ul className="mt-3 flex flex-col divide-y divide-neutral-800 sm:hidden">
+            {rows.map((row) => (
+              <li key={row.key} className="flex items-center gap-2 py-2">
+                <div className="min-w-0 grow">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
+                    <span>{row.action}</span>
+                    <span className={TONE_STYLE[row.tone]}>{row.result}</span>
+                  </div>
+                  <p className="break-words text-xs text-gray-500">{[timeAgo(row.ts), row.amounts].join(" · ")}</p>
+                </div>
+                {row.txHash && <TxLink hash={row.txHash} />}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 hidden overflow-x-auto sm:block">
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs text-gray-500">
+                <tr>
+                  <th className="pb-2 pr-4 font-normal">{strategyActivityText.headWhen}</th>
+                  <th className="pb-2 pr-4 font-normal">{strategyActivityText.headAction}</th>
+                  <th className="pb-2 pr-4 font-normal">{strategyActivityText.headAmounts}</th>
+                  <th className="pb-2 font-normal">{strategyActivityText.headResult}</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.key} className="border-t border-neutral-800">
+                    <td className="whitespace-nowrap py-2 pr-4 text-gray-400">{timeAgo(row.ts)}</td>
+                    <td className="py-2 pr-4">{row.action}</td>
+                    <td className="py-2 pr-4 text-gray-400">{row.amounts}</td>
+                    <td className="py-2">
+                      <span className="flex items-center justify-between gap-3">
+                        <span className={TONE_STYLE[row.tone]}>{row.result}</span>
+                        {row.txHash && <TxLink hash={row.txHash} />}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {more && onLoadOlder && <ShowOlder loading={loadingOlder} failed={olderFailed} onClick={onLoadOlder} />}
+        </>
       )}
     </div>
   );

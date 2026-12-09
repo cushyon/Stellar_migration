@@ -10,6 +10,7 @@ import {
 import { LogOut } from "lucide-react";
 import useStellarWalletStore from "@/stores/useStellarWalletStore";
 import { shortAddress } from "@/lib/format";
+import { headerText } from "@/content/customerText";
 
 /**
  * SSR-safe: the kit is only loaded via dynamic import() inside event handlers,
@@ -52,7 +53,7 @@ export default function StellarConnectButton({
           )}
           onClick={handleConnect}
         >
-          {!connected && <span>Connect</span>}
+          {!connected && <span>{headerText.connect}</span>}
           {connected && address && (
             <span>{shortAddress(address)}</span>
           )}
@@ -66,6 +67,8 @@ export default function StellarConnectButton({
             </div>
             <button
               onClick={handleDisconnect}
+              aria-label={headerText.disconnect}
+              title={headerText.disconnect}
               className="p-1 rounded transition-colors"
             >
               <LogOut className="w-4 h-4" />

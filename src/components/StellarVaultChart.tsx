@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import dayjs from "dayjs";
 import {
   ResponsiveContainer,
@@ -22,34 +22,29 @@ import {
   AREA_COLOR,
   SURFACE_COLOR,
 } from "@/lib/graph";
-import { useVaultHistory, usePriceHistory } from "@/hooks/useVaultData";
+import { chartValues, priceDays, thinSeries, type ChartPeriod, type ChartType } from "@/lib/chartSeries";
+import { useIndexerReachable, useVaultHistory, usePriceHistory } from "@/hooks/useVaultData";
+import { chartText, readText } from "@/content/customerText";
 
-// UIVaultCushion theme (globals.css .dark): grid --stroke-secondary, axes --container-border.
 const GRID_STROKE = "hsl(0, 0%, 35%)";
 const AXIS_STROKE = "hsl(0, 0%, 45%)";
 
-type GraphType = "tvl" | "sharePrice" | "roi" | "usdRoi";
-type Period = "7d" | "30d" | "90d" | "all";
+type GraphType = ChartType;
+type Period = ChartPeriod;
 
 const TYPES: { k: GraphType; label: string; info: string }[] = [
-  { k: "tvl", label: "TVL", info: "Total value locked, denominated in XLM." },
+  { k: "tvl", ...chartText.tvl },
   {
     k: "sharePrice",
-    label: "Share price",
-    info: "Net asset value per share, indexed to 1.0000 at inception.",
+    ...chartText.sharePrice,
   },
-  { k: "roi", label: "ROI (XLM)", info: "Return since inception, denominated in XLM." },
+  { k: "roi", ...chartText.roi },
   {
     k: "usdRoi",
-    label: "ROI (USD)",
-    info: "Return since inception valued in USD - share value × Reflector XLM/USD. Captures both vault performance and the XLM/USD move.",
+    ...chartText.usdRoi,
   },
 ];
 const PERIODS: Period[] = ["7d", "30d", "90d", "all"];
-
-function periodDays(p: Period): number {
-  return p === "7d" ? 7 : p === "30d" ? 30 : p === "90d" ? 90 : 365;
-}
 
 const AREA_ID = "cushion-vault-area";
 
@@ -78,7 +73,12 @@ function tickDecimals(ticks: number[]): number {
   return Math.max(0, Math.ceil(-Math.log10(step)));
 }
 
-export function StellarVaultChart({
+/**
+ * The history of the vault. The parent draws again at each poll, and the series can hold
+ * more than 100,000 points: the chart draws only when its own data changes, and it draws
+ * some hundred points.
+ */
+export const StellarVaultChart = memo(function StellarVaultChart({
   contractId,
   symbol,
   decimals,
@@ -89,47 +89,16 @@ export function StellarVaultChart({
 }) {
   const [type, setType] = useState<GraphType>("tvl");
   const [period, setPeriod] = useState<Period>("30d");
-  const history = useVaultHistory(contractId, period);
-  const prices = usePriceHistory("XLM", periodDays(period));
+  const loaded = useVaultHistory(contractId, period);
+  const indexerUp = useIndexerReachable();
+  const firstPoint = loaded && loaded.length > 0 ? Math.floor(new Date(loaded[0].ts).getTime() / 1000) : null;
+  const prices = usePriceHistory("XLM", priceDays(period, firstPoint, Math.floor(Date.now() / 1000)));
 
-  const firstSharePrice = history.find((h) => h.sharePrice > 0)?.sharePrice ?? 0;
+  // Null: the USD return has no XLM price at the first point of the period.
+  const series = useMemo(() => chartValues(loaded ?? [], prices, type, decimals), [loaded, prices, type, decimals]);
+  const data = useMemo(() => (series ? thinSeries(series, (point) => point.value) : []), [series]);
+  const noUsdBase = series == null && (loaded?.length ?? 0) > 0;
 
-  // XLM/USD at-or-before a unix timestamp (prices are ascending) - lets us value
-  // each vault snapshot in USD without an extra request.
-  const priceAt = (tsSec: number): number => {
-    let p = prices.length ? prices[0].price : 0;
-    for (const pt of prices) {
-      if (pt.ts <= tsSec) p = pt.price;
-      else break;
-    }
-    return p;
-  };
-
-  // USD value of one share at inception - the baseline for USD ROI.
-  const firstUsd = (() => {
-    const f = history.find((h) => h.sharePrice > 0);
-    if (!f) return 0;
-    const p = priceAt(Math.floor(new Date(f.ts).getTime() / 1000));
-    return p > 0 ? f.sharePrice * p : 0;
-  })();
-
-  const data = history.map((h) => {
-    const ts = Math.floor(new Date(h.ts).getTime() / 1000);
-    let value: number;
-    if (type === "tvl") {
-      value = Number(BigInt(h.nav)) / 10 ** decimals;
-    } else if (type === "sharePrice") {
-      // raw NAV/supply is ~10^-decimals_offset; index to 1.0000 at inception.
-      value = firstSharePrice > 0 ? h.sharePrice / firstSharePrice : 1;
-    } else if (type === "roi") {
-      value = firstSharePrice > 0 ? (h.sharePrice / firstSharePrice - 1) * 100 : 0;
-    } else {
-      // usdRoi: return on the share's USD value (vault perf × XLM/USD move).
-      const usd = h.sharePrice * priceAt(ts);
-      value = firstUsd > 0 && usd > 0 ? (usd / firstUsd - 1) * 100 : 0;
-    }
-    return { ts, value };
-  });
 
   const values = data.map((d) => d.value);
   const minY = values.length ? Math.min(...values) : 0;
@@ -156,27 +125,30 @@ export function StellarVaultChart({
   const info = TYPES.find((t) => t.k === type)?.info ?? "";
 
   const btn = (active: boolean) =>
-    `px-3 py-1 rounded-full text-sm transition-colors ${
+    `shrink-0 whitespace-nowrap px-2 py-1 rounded-full text-xs transition-colors sm:px-3 sm:text-sm ${
       active ? "bg-[#475569] text-gray-100" : "text-gray-400"
     }`;
 
   return (
-    <div className="rounded border border-neutral-800 bg-neutral-900 p-4">
+    <div className="rounded-[20px] bg-neutral-900 p-5">
       {/* type + period selectors */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 p-1 rounded-full bg-[#2a3142]">
-            {TYPES.map((t) => (
-              <button key={t.k} onClick={() => setType(t.k)} className={btn(type === t.k)}>
-                {t.label}
-              </button>
-            ))}
+        <div className="flex min-w-0 max-w-full items-center gap-2">
+          {/* On a narrow screen the pills scroll sideways, with no scrollbar. A label never wraps. */}
+          <div className="min-w-0 overflow-x-auto rounded-full [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="flex w-max items-center gap-1 p-1 rounded-full bg-[#2a3142]">
+              {TYPES.map((t) => (
+                <button key={t.k} onClick={() => setType(t.k)} className={btn(type === t.k)}>
+                  {t.label}
+                </button>
+              ))}
+            </div>
           </div>
           {/* hover for the metric's definition - styled tooltip, not the
               native `title` attr (1s delay, unstyled → feels broken) */}
-          <span className="relative group flex items-center justify-center w-5 h-5 text-xs italic border rounded-full cursor-help text-gray-400 border-neutral-600">
-            i
-            <span className="absolute top-7 left-1/2 -translate-x-1/2 z-10 hidden group-hover:block w-64 p-2 text-xs not-italic text-left rounded border border-neutral-700 bg-neutral-950 text-gray-300">
+          <span className="relative group flex shrink-0 items-center justify-center w-5 h-5 text-xs italic border rounded-full cursor-help text-gray-400 border-neutral-600">
+            {chartText.infoMark}
+            <span className="absolute top-7 right-0 sm:right-auto sm:left-1/2 sm:-translate-x-1/2 z-10 hidden group-hover:block w-64 p-2 text-xs not-italic text-left rounded border border-neutral-700 bg-neutral-950 text-gray-300">
               {info}
             </span>
           </span>
@@ -184,7 +156,7 @@ export function StellarVaultChart({
         <div className="flex items-center gap-1 p-1 rounded-full bg-[#2a3142]">
           {PERIODS.map((p) => (
             <button key={p} onClick={() => setPeriod(p)} className={`${btn(period === p)} uppercase`}>
-              {p}
+              {chartText.periods[p]}
             </button>
           ))}
         </div>
@@ -193,7 +165,13 @@ export function StellarVaultChart({
       <div className="w-full h-[266px] mt-4">
         {data.length === 0 ? (
           <div className="flex items-center justify-center h-full text-sm text-gray-500">
-            No history yet
+            {noUsdBase
+              ? chartText.noUsdBase
+              : indexerUp === false
+                ? readText.notAvailable
+                : loaded
+                  ? chartText.noHistory
+                  : readText.loading}
           </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
@@ -215,6 +193,7 @@ export function StellarVaultChart({
                 strokeWidth={2}
                 fill={`url(#${AREA_ID})`}
                 stroke={LINE_COLOR}
+                isAnimationActive={false}
               />
               {/* live marker: right after a tx the new level is sub-pixel wide
                   on a multi-day axis, so pin the latest value on its point. */}
@@ -274,4 +253,4 @@ export function StellarVaultChart({
       </div>
     </div>
   );
-}
+});

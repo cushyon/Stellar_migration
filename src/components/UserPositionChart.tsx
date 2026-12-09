@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import dayjs from "dayjs";
 import {
   ResponsiveContainer,
@@ -21,9 +21,11 @@ import {
   AREA_COLOR,
   SURFACE_COLOR,
 } from "@/lib/graph";
-import { useUserPositionHistory } from "@/hooks/useVaultData";
+import { thinSeries } from "@/lib/chartSeries";
+import { useIndexerReachable, useUserPositionHistory } from "@/hooks/useVaultData";
 import useStellarWalletStore from "@/stores/useStellarWalletStore";
 import { formatQty } from "@/lib/format";
+import { chartText, readText } from "@/content/customerText";
 
 const GRID_STROKE = "hsl(0, 0%, 35%)";
 const AXIS_STROKE = "hsl(0, 0%, 45%)";
@@ -33,7 +35,7 @@ type Period = "7d" | "30d" | "90d" | "all";
 const PERIODS: Period[] = ["7d", "30d", "90d", "all"];
 
 /** Position value over time (shares held × share price), from the indexer. */
-export function UserPositionChart({
+export const UserPositionChart = memo(function UserPositionChart({
   contractId,
   symbol,
   decimals,
@@ -45,11 +47,19 @@ export function UserPositionChart({
   const address = useStellarWalletStore((s) => s.address);
   const [period, setPeriod] = useState<Period>("30d");
   const history = useUserPositionHistory(contractId, address, period);
+  const indexerUp = useIndexerReachable();
 
-  const data = history.map((h) => ({
-    ts: Math.floor(new Date(h.ts).getTime() / 1000),
-    value: h.value / 10 ** decimals,
-  }));
+  const data = useMemo(
+    () =>
+      thinSeries(
+        history.map((h) => ({
+          ts: Math.floor(new Date(h.ts).getTime() / 1000),
+          value: h.value / 10 ** decimals,
+        })),
+        (point) => point.value
+      ),
+    [history, decimals]
+  );
 
   const values = data.map((d) => d.value);
   const minY = values.length ? Math.min(...values) : 0;
@@ -67,13 +77,13 @@ export function UserPositionChart({
     }`;
 
   return (
-    <div className="rounded border border-neutral-800 bg-neutral-900 p-4">
+    <div className="rounded-[20px] bg-neutral-900 p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-lg font-semibold">Position Value</h3>
+        <h3 className="text-lg font-semibold">{chartText.positionTitle(symbol)}</h3>
         <div className="flex items-center gap-1 p-1 rounded-full bg-[#2a3142]">
           {PERIODS.map((p) => (
             <button key={p} onClick={() => setPeriod(p)} className={`${btn(period === p)} uppercase`}>
-              {p}
+              {chartText.periods[p]}
             </button>
           ))}
         </div>
@@ -82,7 +92,7 @@ export function UserPositionChart({
       <div className="w-full h-[220px] mt-4">
         {data.length === 0 ? (
           <div className="flex items-center justify-center h-full text-sm text-gray-500">
-            {address ? "No history yet" : "Connect your wallet to see your history"}
+            {!address ? chartText.connectForHistory : indexerUp === false ? readText.notAvailable : chartText.noHistory}
           </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
@@ -99,6 +109,7 @@ export function UserPositionChart({
                 strokeWidth={2}
                 fill={`url(#${AREA_ID})`}
                 stroke={LINE_COLOR}
+                isAnimationActive={false}
               />
               {/* live marker: right after a tx the new level is sub-pixel wide
                   on a multi-day axis, so pin the latest value on its point. */}
@@ -157,4 +168,4 @@ export function UserPositionChart({
       </div>
     </div>
   );
-}
+});

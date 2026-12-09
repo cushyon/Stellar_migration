@@ -30,7 +30,7 @@ export function VaultPositionPanel({
 }) {
   if (!connected) {
     return (
-      <div className="rounded border border-neutral-800 bg-neutral-900 p-4">
+      <div className="rounded-[20px] bg-neutral-900 p-5">
         <h3 className="text-lg font-semibold mb-3">{positionText.title}</h3>
         <p className="text-sm text-gray-400">{positionText.connect}</p>
       </div>
@@ -66,7 +66,7 @@ export function VaultPositionPanel({
   const noFigure = valueFailed && deposited != null ? readText.notAvailable : "-";
 
   return (
-    <div className="rounded border border-neutral-800 bg-neutral-900 p-4">
+    <div className="rounded-[20px] bg-neutral-900 p-5">
       <h3 className="text-lg font-semibold mb-3">{positionText.title}</h3>
       <div className="grid grid-cols-2 gap-4 text-sm">
         <div className="flex flex-col gap-1" title={positionText.depositedHover}>

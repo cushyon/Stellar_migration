@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { testnetFaucetText } from "@/content/customerText";
 
 /** Testnet only: ask Friendbot to create and fund the account with test XLM. */
@@ -21,9 +22,11 @@ export default function TestnetFaucetButton({
   funding: boolean;
   onFundingChange: (funding: boolean) => void;
 }) {
+  const [failed, setFailed] = useState(false);
   const requestTestXlm = async () => {
+    setFailed(false);
     onFundingChange(true);
-    await fundWithFriendbot(address);
+    setFailed(!(await fundWithFriendbot(address)));
     onFundingChange(false);
   };
 
@@ -37,6 +40,7 @@ export default function TestnetFaucetButton({
       >
         {funding ? testnetFaucetText.busy : testnetFaucetText.button}
       </button>
+      {failed && <span className="text-red-400">{testnetFaucetText.noAnswer}</span>}
     </div>
   );
 }
