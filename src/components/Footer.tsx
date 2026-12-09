@@ -42,7 +42,7 @@ export function Footer() {
             <ul className="space-y-4">
               <li>
                 <Link
-                  href="https://cushion-1.gitbook.io/cushion"
+                  href="https://www.cushion.trade/docs"
                   className="hover:underline"
                 >
                   Documentation
