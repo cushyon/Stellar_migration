@@ -4,7 +4,6 @@ import { use, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
-import { Gauge } from "lucide-react";
 import {
   explorerTxUrl,
   getNetworkConfig,
@@ -31,7 +30,6 @@ import {
 import {
   amountText,
   contractErrorText,
-  depositLimitText,
   exitInKindText,
   readText,
   submissionErrorText,
@@ -48,14 +46,12 @@ import { VaultPositionPanel } from "@/components/VaultPositionPanel";
 import { StellarVaultChart } from "@/components/StellarVaultChart";
 import { UserPositionChart } from "@/components/UserPositionChart";
 import {
-  fetchGovernanceEvents,
   fetchStrategyEvents,
   type VaultStats,
   type UserPosition,
   type StrategyRun,
 } from "@/services/indexer";
-import { AdminChangeList } from "@/components/AdminChangeList";
-import { activityRows, changeRows, TRADE_PAGE, type AssetInfo } from "@/lib/vaultEventRows";
+import { activityRows, TRADE_PAGE, type AssetInfo } from "@/lib/vaultEventRows";
 import { AllocationBar } from "@/components/AllocationBar";
 import { VaultDetailsPanel } from "@/components/VaultDetailsPanel";
 import { StrategyActivity } from "@/components/StrategyActivity";
@@ -77,7 +73,6 @@ import {
   decodePayouts,
   readSafeAsset,
   readShares,
-  readVaultGovernance,
   type SafeAssetRead,
   type EpochRead,
   type Read,
@@ -187,9 +182,6 @@ function floorCard(
   };
 }
 
-// Rows of one page of the list of changes. The trade list has TRADE_PAGE rows a page.
-const CHANGE_PAGE = 20;
-
 /** The safe asset contract, read onchain once for each contract. */
 function useSafeAssetRead(contractId: string | null): SafeAssetRead | null {
   const [asset, setAsset] = useState<SafeAssetRead | null>(null);
@@ -204,23 +196,6 @@ function useSafeAssetRead(contractId: string | null): SafeAssetRead | null {
     };
   }, [contractId]);
   return asset;
-}
-
-/** v4 has code_locked(); v3 does not. Null while the read runs or when it fails. */
-function useVaultVersion(contractId: string): "v3" | "v4" | null {
-  const [version, setVersion] = useState<"v3" | "v4" | null>(null);
-  useEffect(() => {
-    let active = true;
-    readVaultGovernance(contractId).then(({ codeLocked }) => {
-      if (!active) return;
-      if (codeLocked.ok) setVersion("v4");
-      else if (codeLocked.failure.kind === "missing") setVersion("v3");
-    });
-    return () => {
-      active = false;
-    };
-  }, [contractId]);
-  return version;
 }
 
 /* ── Vault Performance panel ── */
@@ -255,10 +230,8 @@ function VaultPerformancePanel({
   // One measure only: the return since the first snapshot of the vault.
   const returnSinceLaunch = stats?.performance.inception ?? null;
 
-  // The onchain trades and the changes of the vault, from the indexed events.
+  // The onchain trades of the vault, from the indexed events.
   const trades = useEventFeed(fetchStrategyEvents, config.contractId, TRADE_PAGE);
-  const changes = useEventFeed(fetchGovernanceEvents, config.contractId, CHANGE_PAGE);
-  const version = useVaultVersion(config.contractId);
   const vaultSettings = onchain.snapshot?.state.config;
   const safeAsset = useSafeAssetRead(vaultSettings?.ok ? vaultSettings.value.safeAsset : null);
   const baseId = baseAssetContractId();
@@ -336,16 +309,6 @@ function VaultPerformancePanel({
           loadingOlder={trades.loadingOlder}
           olderFailed={trades.olderFailed}
           onLoadOlder={trades.loadOlder}
-        />
-
-        <AdminChangeList
-          rows={changes.rows ? changeRows(changes.rows, { symbol, decimals }) : null}
-          available={changes.available}
-          version={version}
-          more={changes.more}
-          loadingOlder={changes.loadingOlder}
-          olderFailed={changes.olderFailed}
-          onLoadOlder={changes.loadOlder}
         />
 
         <ReferralCard
@@ -1056,29 +1019,6 @@ function DepositWithdrawForm({
   );
 }
 
-/** The deposit limit, when the vault reports one (v4). */
-function DepositLimitNotice({ config, onchain }: { config: StellarVaultConfig; onchain: VaultOnchainState }) {
-  const symbol = config.asset.symbol;
-  const decimals = config.asset.decimals;
-  const cap = onchain.snapshot?.state.depositCap;
-  const room = onchain.snapshot?.position?.maxDeposit;
-  const limit = cap?.ok && cap.value > ZERO ? cap.value : null;
-  if (limit == null) return null;
-  const roomLeft = room?.ok && room.value > ZERO ? room.value : null;
-  const chip = "inline-flex items-center gap-1.5 rounded-full bg-neutral-900 px-3 py-1.5";
-  return (
-    <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-gray-300">
-      <span className={chip}>
-        <Gauge size={14} className="text-[#7CBBFF]" aria-hidden />
-        {depositLimitText.cap(formatUnits(limit, decimals), symbol)}
-      </span>
-      {roomLeft != null && (
-        <span className={chip}>{depositLimitText.room(formatUnits(roomLeft, decimals), symbol)}</span>
-      )}
-    </div>
-  );
-}
-
 /* ── Main page ── */
 export default function StellarVaultPage(props: {
   params: Promise<{ vaultId: string }>;
@@ -1133,7 +1073,6 @@ export default function StellarVaultPage(props: {
     <div>
       <h1 className="text-2xl font-bold">{vaultConfig.name}</h1>
       <p className="mt-1 max-w-3xl text-gray-400">{vaultConfig.description}</p>
-      <DepositLimitNotice config={vaultConfig} onchain={onchain} />
 
       {/* Tabs */}
       <div className="flex mt-4">

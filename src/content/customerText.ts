@@ -47,40 +47,19 @@ export const vaultText = {
   },
 };
 
-export const depositLimitText = {
-  cap: (cap: string, symbol: string) => `Launch phase limit: ${cap} ${symbol} in the vault`,
-  room: (roomLeft: string, symbol: string) => `Room for ${roomLeft} ${symbol} more`,
-};
-
 export const vaultDetailsText = {
   title: "Vault details",
-  feesHow: "How the fees work",
   // The label of a row. The value shows beside it.
   contract: "Vault contract",
   copy: "Copy",
   copied: "Copied",
   explorer: "View on Stellar Expert",
   mgmtFee: "Management fee",
-  mgmtFeeValue: (pct: string) => `${pct}% of the vault value per year`,
   perfFee: "Performance fee",
-  perfFeeValue: (pct: string, symbol: string) =>
-    `${pct}% of gains above the previous high, measured in ${symbol}`,
   entryFee: "Entry fee",
-  entryFeeValue: (pct: string) => `${pct}% of each deposit`,
-  feesByShares:
-    "The management fee and the performance fee are paid by creating new shares, which lowers the value of every share slightly.",
-  perfFeeInXlm: (symbol: string, safeSymbol: string) =>
-    `The performance fee looks at the share price in ${symbol}. When ${symbol} falls while the vault holds ${safeSymbol}, the vault counts a gain in ${symbol}, so a performance fee can apply even if the value in US dollars is lower.`,
-  // The entry fee is left out: a deposit cannot go through after the stop.
-  feesAlways:
-    "The management fee and the performance fee apply in every state of the vault, also when the strategy has stopped.",
-  entryFeeHow: (pct: string) =>
-    `An entry fee of ${pct}% is taken from each deposit, and your shares are created for the rest. The fee stays in the vault and adds to the value of every share.`,
-  ratesChange: "The team can change the rates.",
   floor: "Floor",
-  floorValue: (pct: string) => `${pct}% of the share value at the start of an epoch`,
   lockin: "Lock-in step",
-  lockinValue: (pct: string) => `${pct}% of that start value`,
+  rate: (pct: string) => `${pct}%`,
 };
 
 export const vaultPageText = {
@@ -132,7 +111,7 @@ export const vaultStatText = {
   tvlHover: (safeSymbol: string) =>
     `The total value of the vault, measured in XLM. The ${safeSymbol} part is counted at the oracle price.`,
   floorLabel: "Floor",
-  floorCaption: "of the share value at the start of this epoch",
+  floorCaption: "of the starting share value",
   floorNotActive: "Not active",
   floorHover: (safeSymbol: string, floorPct: string, lockinPct: string | null) =>
     [
@@ -164,7 +143,7 @@ export const positionText = {
 
 export const allocationText = {
   title: "Allocation",
-  source: "From the balances of the vault onchain",
+  source: "Vault balance",
   stopped: (symbol: string) => `The strategy has stopped. It no longer buys ${symbol}.`,
   risky: (symbol: string) => `Risky asset (${symbol})`,
   safe: (safeSymbol: string) => `Safe asset (${safeSymbol})`,
@@ -172,7 +151,7 @@ export const allocationText = {
   safeValue: (amount: string, symbol: string) => `worth ${amount} ${symbol}`,
   // The floor meter: the floor and the cushion over it make the share value.
   floorTitle: "Floor",
-  floorUnit: "In % of the share value at the start of this epoch",
+  floorUnit: "100% = starting share value",
   floorLegend: "Floor",
   cushionLegend: "Cushion over the floor",
   valueLegend: "Share value now",

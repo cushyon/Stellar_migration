@@ -2,7 +2,6 @@
 
 import { useState, type ReactNode } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
-import { ExpandableLine } from "@/components/ExpandableLine";
 import { explorerContractUrl, type StellarVaultConfig } from "@/config/networkConfig";
 import { readText, vaultDetailsText } from "@/content/customerText";
 import type { Read, VaultConfigRead } from "@/services/vaultReads";
@@ -18,8 +17,6 @@ export function VaultDetailsPanel({
   vaultConfig: Read<VaultConfigRead> | undefined;
 }) {
   const [copied, setCopied] = useState(false);
-  const [feesOpen, setFeesOpen] = useState(false);
-  const symbol = config.asset.symbol;
 
   const copy = async () => {
     try {
@@ -61,40 +58,18 @@ export function VaultDetailsPanel({
         </Row>
         {settings && (
           <>
-            <Row label={vaultDetailsText.mgmtFee}>{vaultDetailsText.mgmtFeeValue(pct(settings.mgmtFeeBps))}</Row>
-            <Row label={vaultDetailsText.perfFee}>
-              {vaultDetailsText.perfFeeValue(pct(settings.perfFeeBps), symbol)}
-            </Row>
+            <Row label={vaultDetailsText.mgmtFee}>{vaultDetailsText.rate(pct(settings.mgmtFeeBps))}</Row>
+            <Row label={vaultDetailsText.perfFee}>{vaultDetailsText.rate(pct(settings.perfFeeBps))}</Row>
             {settings.entryFeeBps !== null && (
-              <Row label={vaultDetailsText.entryFee}>{vaultDetailsText.entryFeeValue(pct(settings.entryFeeBps))}</Row>
+              <Row label={vaultDetailsText.entryFee}>{vaultDetailsText.rate(pct(settings.entryFeeBps))}</Row>
             )}
-            <Row label={vaultDetailsText.floor}>{vaultDetailsText.floorValue(pct(settings.floorBps))}</Row>
+            <Row label={vaultDetailsText.floor}>{vaultDetailsText.rate(pct(settings.floorBps))}</Row>
             {settings.lockinBps > 0 && (
-              <Row label={vaultDetailsText.lockin}>{vaultDetailsText.lockinValue(pct(settings.lockinBps))}</Row>
+              <Row label={vaultDetailsText.lockin}>{vaultDetailsText.rate(pct(settings.lockinBps))}</Row>
             )}
           </>
         )}
       </dl>
-
-      {settings && (
-        <div className="border-t border-[#2a3142]">
-          <ExpandableLine
-            title={vaultDetailsText.feesHow}
-            open={feesOpen}
-            onToggle={() => setFeesOpen(!feesOpen)}
-          >
-            {[
-              vaultDetailsText.feesByShares,
-              settings.perfFeeBps > 0 ? vaultDetailsText.perfFeeInXlm(symbol, config.safeSymbol) : null,
-              vaultDetailsText.feesAlways,
-              settings.entryFeeBps ? vaultDetailsText.entryFeeHow(pct(settings.entryFeeBps)) : null,
-              vaultDetailsText.ratesChange,
-            ]
-              .filter(Boolean)
-              .join(" ")}
-          </ExpandableLine>
-        </div>
-      )}
 
       {!settings && <p className="mt-3 text-gray-400">{vaultConfig ? readText.notAvailable : readText.loading}</p>}
     </div>
