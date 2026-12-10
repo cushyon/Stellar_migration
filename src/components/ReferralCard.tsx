@@ -59,11 +59,19 @@ export interface RewardRow {
   payoutUrl: string | null;
 }
 
+/** One invited wallet. The link opens its first deposit; null while no deposit is linked. */
+export interface FriendRow {
+  address: string;
+  wallet: string;
+  depositUrl: string | null;
+}
+
 /** The facts of the invite service. The card shows them only when the service answered. */
 export interface ReferralCardFacts {
   sharePct: string;
   referredBy: { code: string; linked: boolean } | null;
   invited: number;
+  friends: FriendRow[];
   /** Share amounts with no unit. */
   waiting: string;
   paid: string;
@@ -244,6 +252,11 @@ export function ReferralCard({
       ? { code: answered.referredBy.code, linked: answered.referredBy.depositTx != null }
       : null,
     invited: answered.referred.length,
+    friends: answered.referred.slice(0, 6).map((row) => ({
+      address: row.referee,
+      wallet: shortAddress(row.referee),
+      depositUrl: row.depositTx ? explorerTxUrl(row.depositTx) : null,
+    })),
     waiting: toShares(answered.rewards.pendingShares),
     paid: toShares(answered.rewards.paidShares),
     rows: answered.rewards.rows.slice(0, 6).map((row) => ({
@@ -443,6 +456,38 @@ export function ReferralCardView({
                       <Figure label={referralText.rewardsWaiting} value={facts.waiting} unit={referralText.sharesUnit} />
                       <Figure label={referralText.rewardsPaid} value={facts.paid} unit={referralText.sharesUnit} />
                     </dl>
+                  )}
+
+                  {facts.friends.length > 0 && (
+                    <div className="mt-5">
+                      <p className="text-xs text-gray-400">{referralText.friendsTitle}</p>
+                      <ul className="mt-1 flex flex-col divide-y divide-[#2a3142]">
+                        {facts.friends.map((row) => (
+                          <li key={row.address} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                            <span className="truncate tabular-nums text-gray-100" title={row.address}>
+                              {row.wallet}
+                            </span>
+                            <span className="flex shrink-0 items-center gap-1 text-right text-xs">
+                              <span className={row.depositUrl ? "text-green-400" : "text-gray-400"}>
+                                {row.depositUrl ? referralText.friendDeposited : referralText.friendConfirmed}
+                              </span>
+                              {row.depositUrl && (
+                                <a
+                                  href={row.depositUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label={referralText.viewDeposit}
+                                  title={referralText.viewDeposit}
+                                  className="rounded-full p-1.5 text-gray-400 transition-colors hover:bg-[#2a3142] hover:text-gray-100"
+                                >
+                                  <ExternalLink size={14} aria-hidden />
+                                </a>
+                              )}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
 
                   {facts.referredBy && (

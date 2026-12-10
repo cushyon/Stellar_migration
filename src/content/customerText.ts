@@ -309,6 +309,11 @@ export const referralText = {
   copy: "Copy",
   copied: "Copied",
   invited: "Friends invited",
+  // The list of the invited wallets. A row exists when the friend confirmed the invitation.
+  friendsTitle: "Your friends",
+  friendConfirmed: "Invitation confirmed",
+  friendDeposited: "Deposited",
+  viewDeposit: "View deposit",
   rewardsWaiting: "Rewards waiting",
   rewardsPaid: "Rewards paid",
   sharesUnit: "shares",
