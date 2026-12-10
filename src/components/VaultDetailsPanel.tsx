@@ -65,6 +65,9 @@ export function VaultDetailsPanel({
             <Row label={vaultDetailsText.perfFee}>
               {vaultDetailsText.perfFeeValue(pct(settings.perfFeeBps), symbol)}
             </Row>
+            {settings.entryFeeBps !== null && (
+              <Row label={vaultDetailsText.entryFee}>{vaultDetailsText.entryFeeValue(pct(settings.entryFeeBps))}</Row>
+            )}
             <Row label={vaultDetailsText.floor}>{vaultDetailsText.floorValue(pct(settings.floorBps))}</Row>
             {settings.lockinBps > 0 && (
               <Row label={vaultDetailsText.lockin}>{vaultDetailsText.lockinValue(pct(settings.lockinBps))}</Row>
@@ -84,6 +87,7 @@ export function VaultDetailsPanel({
               vaultDetailsText.feesByShares,
               settings.perfFeeBps > 0 ? vaultDetailsText.perfFeeInXlm(symbol, config.safeSymbol) : null,
               vaultDetailsText.feesAlways,
+              settings.entryFeeBps ? vaultDetailsText.entryFeeHow(pct(settings.entryFeeBps)) : null,
               vaultDetailsText.ratesChange,
             ]
               .filter(Boolean)

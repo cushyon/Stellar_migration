@@ -65,11 +65,17 @@ export const vaultDetailsText = {
   perfFee: "Performance fee",
   perfFeeValue: (pct: string, symbol: string) =>
     `${pct}% of gains above the previous high, measured in ${symbol}`,
+  entryFee: "Entry fee",
+  entryFeeValue: (pct: string) => `${pct}% of each deposit`,
   feesByShares:
     "The management fee and the performance fee are paid by creating new shares, which lowers the value of every share slightly.",
   perfFeeInXlm: (symbol: string, safeSymbol: string) =>
     `The performance fee looks at the share price in ${symbol}. When ${symbol} falls while the vault holds ${safeSymbol}, the vault counts a gain in ${symbol}, so a performance fee can apply even if the value in US dollars is lower.`,
-  feesAlways: "Fees apply in every state of the vault, also when the strategy has stopped.",
+  // The entry fee is left out: a deposit cannot go through after the stop.
+  feesAlways:
+    "The management fee and the performance fee apply in every state of the vault, also when the strategy has stopped.",
+  entryFeeHow: (pct: string) =>
+    `An entry fee of ${pct}% is taken from each deposit, and your shares are created for the rest. The fee stays in the vault and adds to the value of every share.`,
   ratesChange: "The team can change the rates.",
   floor: "Floor",
   floorValue: (pct: string) => `${pct}% of the share value at the start of an epoch`,
@@ -285,7 +291,13 @@ export const chartText = {
 };
 
 export const referralText = {
-  title: "Invite",
+  // The headline: title, earnBefore, the rate, earnAfter. With no rate from the service: title, earnNoRate.
+  title: "Invite friends.",
+  earnBefore: "Earn",
+  earnAfter: "of the performance fees they pay.",
+  earnNoRate: "Earn a share of the performance fees they pay.",
+  heroSub:
+    "Your reward is paid in vault shares and comes out of Cushion's fee, so your friends pay nothing extra.",
   connect: "Connect your wallet to get your invite link.",
   // The reward rules open on a click (REF-3 with "may receive", and REF-24 with no schedule).
   howItWorks: "How invite rewards work",
@@ -293,6 +305,9 @@ export const referralText = {
     `When someone you invite pays a performance fee, you may receive ${sharePct}% of that fee in vault shares. Their own fees do not change.`,
   payoutLine:
     "The Cushion team checks each reward and then sends it, in vault shares. This step is manual, so a reward can stay pending for some time.",
+  // What the friend does, for the inviter. A wallet that already holds shares cannot confirm.
+  friendLine:
+    "Your friend opens your link and confirms the invitation with a free signature, before a first deposit.",
   arrivedBefore: "You arrived with the invite code",
   arrivedAfter:
     ". Confirm it with a signature before your first deposit. A wallet can confirm one invitation only, and it cannot change it later.",
@@ -307,15 +322,17 @@ export const referralText = {
   invitedLinked: ", and your first deposit is linked to it.",
   invitedEnd: ".",
   linkLabel: "Your invite link",
+  createTitle: "Create your invite link",
   createText:
     "Your invite link belongs to your wallet. To create it, we ask you to sign a message. Signing is free and sends no transaction.",
   createButton: "Create my invite link",
   linkUnavailable: "Invite links are not available right now. Please come back later.",
   copy: "Copy",
   copied: "Copied",
-  invited: "Invited",
-  rewardsWaiting: "Rewards waiting for payout",
+  invited: "Friends invited",
+  rewardsWaiting: "Rewards waiting",
   rewardsPaid: "Rewards paid",
+  sharesUnit: "shares",
   shares: (amount: string) => `${amount} shares`,
   rewardsTitle: "Rewards",
   statusPaid: "Paid",
@@ -631,5 +648,11 @@ export const txStatusText = {
   viewTransaction: "View transaction",
   staleState:
     "Something changed onchain after you signed, most often a new price, so the network did not apply this transaction. Only the network fee was charged. Please sign once more.",
+  // A transaction that read vault data which changed after we prepared it, most often a new price.
+  // The first text shows over the figures prepared again, the second when we could not prepare them.
+  priceDataChanged:
+    "Your transaction did not go through, and nothing changed in your position. Only the small network fee was paid. This usually happens when the vault's price data updates while a transaction waits. We prepared it again: please check the figures and confirm in your wallet right away.",
+  priceDataChangedStartAgain:
+    "Your transaction did not go through, and nothing changed in your position. Only the small network fee was paid. This usually happens when the vault's price data updates while a transaction waits. Please start again and confirm in your wallet right away.",
   noSignature: "The wallet did not return a signature, so nothing was sent. You can try again.",
 };
