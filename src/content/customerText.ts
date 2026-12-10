@@ -356,8 +356,6 @@ export const transferFormText = {
   withdrawLimit: (available: string, symbol: string) =>
     `You can withdraw up to ${available} ${symbol} right now.`,
   withdrawLimitNotAvailable: "The amount that you can withdraw is not available right now.",
-  walletBalance: (balance: string, symbol: string) => `In your wallet: ${balance} ${symbol}`,
-  walletBalanceNotAvailable: "Your wallet balance is not available right now.",
   notEnoughXlm: (reserve: string, fee: string, max: string) =>
     `Not enough XLM for this deposit. Stellar requires this wallet to keep ${reserve} XLM, and the network fee can reach ${fee} XLM. You can deposit up to ${max} XLM.`,
   depositLimit: (roomLeft: string, symbol: string) =>

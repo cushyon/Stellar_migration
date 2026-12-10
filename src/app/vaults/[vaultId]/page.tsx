@@ -474,7 +474,6 @@ function DepositWithdrawForm({
 
   // Wallet balance, position and limits come from the chain. A read with no answer gives null.
   const account = onchain.account?.ok ? onchain.account.value : null;
-  const accountFailed = onchain.account != null && !onchain.account.ok;
   // False when the wallet has no account on this network.
   const walletFunded = account ? account.exists : true;
   const position = onchain.snapshot?.position ?? null;
@@ -893,19 +892,6 @@ function DepositWithdrawForm({
             disabled={busy}
             onStart={() => void handleExitInKind()}
           />
-        )}
-
-        {/* Wallet balance, from the account entry of the RPC */}
-        {connected && account && (
-          <p className="text-sm text-gray-400">
-            {transferFormText.walletBalance(
-              formatUnits(account.exists ? account.balance : ZERO, decimals),
-              symbol
-            )}
-          </p>
-        )}
-        {connected && accountFailed && (
-          <p className="text-sm text-gray-400">{transferFormText.walletBalanceNotAvailable}</p>
         )}
 
         {/* A wallet with no testnet XLM cannot deposit: offer the faucet. */}
