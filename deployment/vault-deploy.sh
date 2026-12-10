@@ -7,7 +7,8 @@
 #
 # Environment:
 #   DEPLOYER            stellar-cli identity that signs. It must hold no vault role,
-#                       unless the params make it the admin (testnet rehearsal).
+#                       unless the params make it the admin (testnet rehearsal), or
+#                       the vault reads the test oracle of this deployment (test vault).
 #   STELLAR_BIN         stellar-cli to use (default: stellar). Version 28.1.0 or later
 #                       is necessary for a call that touches an Aquarius testnet pool.
 #   STELLAR_CONFIG_DIR  config folder of the identities (optional).
@@ -334,12 +335,21 @@ check "event deposit_cap" "$(canon "$(jq -c -n --arg c "$(p .vault.deposit_cap)"
 
 echo "== roles of the deployer"
 ADMIN=$(p .vault.admin)
-for role in operator guardian fee_recipient; do
-  [ "$(p ".vault.$role")" != "$DEPLOYER_ADDR" ] || check "deployer is not $role" "no role" "$role"
-done
-if [ "$ADMIN" = "$DEPLOYER_ADDR" ]; then
-  echo "note  the deployer is the admin: the params ask for it (testnet rehearsal only)"
-  [ "$NETWORK" = testnet ] || check "deployer is not admin on $NETWORK" "no role" "admin"
+# A test vault reads the test oracle of this deployment. A product vault cannot.
+TEST_VAULT=no
+if [ "$(p '.test_oracle | type')" = object ] && [ "$(p .vault.config.reflector_id)" = "@test_oracle" ]; then
+  TEST_VAULT=yes
+fi
+if [ "$TEST_VAULT" = yes ]; then
+  echo "note  test vault (test oracle of this deployment): the deployer may hold each role"
+else
+  for role in operator guardian fee_recipient; do
+    [ "$(p ".vault.$role")" != "$DEPLOYER_ADDR" ] || check "deployer is not $role" "no role" "$role"
+  done
+  if [ "$ADMIN" = "$DEPLOYER_ADDR" ]; then
+    echo "note  the deployer is the admin: the params ask for it (testnet rehearsal only)"
+    [ "$NETWORK" = testnet ] || check "deployer is not admin on $NETWORK" "no role" "admin"
+  fi
 fi
 
 # --------------------------------------------------------------------------

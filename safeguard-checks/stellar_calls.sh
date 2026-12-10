@@ -153,8 +153,18 @@ tx_status() { # hash. Asks up to 6 times, 5 s apart, while the answer is not fin
 }
 
 # Signed transaction. Returns 0 only when the network reports SUCCESS. Sets
-# LAST_TX, SEND_OUT (the return value) and SEND_RESULT.
-send() { # id, source identity, function, args...
+# LAST_TX, SEND_OUT (the return value) and SEND_RESULT. With TX_LOG set, each
+# signed transaction gets one JSON line in that file.
+send() {
+  local rc=0
+  send_once "$@" || rc=$?
+  if [ -n "${TX_LOG:-}" ] && [ -n "$LAST_TX" ]; then
+    jq -c -n --arg t "$LAST_TX" --arg c "$1" --arg f "$3" --arg r "$SEND_RESULT" \
+      '{transaction: $t, contract: $c, function: $f, result: $r}' >>"$TX_LOG"
+  fi
+  return "$rc"
+}
+send_once() { # id, source identity, function, args...
   local id=$1 src=$2 out rc status try
   shift 2
   SEND_JSON=""
@@ -272,6 +282,8 @@ tx_events() { # hash, contract id
 # Cases and report
 # --------------------------------------------------------------------------
 
+# WHY (optional): the reason why the result proves the rule. It goes in the report
+# with the next case only.
 record() { # name, expected, got, [transaction]
   local status
   # An empty value is a read that failed. It never passes.
@@ -283,8 +295,10 @@ record() { # name, expected, got, [transaction]
     FAIL=$((FAIL + 1))
   fi
   printf '%-4s %-52s expect %-14s got %s%s\n' "$status" "$1" "$2" "$3" "${4:+  tx $4}"
-  jq -c -n --arg c "$1" --arg e "$2" --arg g "$3" --arg s "$status" --arg t "${4:-}" \
-    '{case: $c, expected: $e, got: $g, status: $s} + (if $t == "" then {} else {transaction: $t} end)' >>"$CASES_FILE"
+  jq -c -n --arg c "$1" --arg e "$2" --arg g "$3" --arg s "$status" --arg t "${4:-}" --arg w "${WHY:-}" \
+    '{case: $c, expected: $e, got: $g, status: $s} + (if $t == "" then {} else {transaction: $t} end)
+     + (if $w == "" then {} else {why: $w} end)' >>"$CASES_FILE"
+  WHY=""
 }
 
 expect_code() { # name, code, id, source, function, args...

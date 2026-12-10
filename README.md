@@ -335,6 +335,7 @@ DEPLOYER=<identity> deployment/vault-deploy.sh deployment/vault-params.testnet.j
 |---|---|
 | `deployment/vault-params.testnet.json` | A vault with the Reflector testnet feed, the Aquarius adapter and the Soroswap adapter. The admin is not the deployer |
 | `deployment/vault-params.testnet-staged.json` | A vault for `safeguard-checks/run_scenarios.sh` and `run_stress.sh`: test oracle, test router, a short `restart_delay`. The deployer is the admin (testnet only) |
+| `deployment/vault-params.mainnet-proof.json` | A test vault for `safeguard-checks/run_mainnet_proof.sh`: test oracle, test router, a test safe asset, small amounts. The script fills in the addresses. A throwaway account holds each role |
 
 The script, in order:
 
@@ -342,7 +343,7 @@ The script, in order:
 2. It deploys each adapter that the file names, then the test router and the test oracle with their test market and quotes, when the file names them, then the vault.
 3. It compares the onchain wasm hash of each contract with the sha256 of the local file.
 4. It reads each getter of the vault and the six constructor events (`role_set` for the four roles, `config`, `deposit_cap`), and compares them with the file.
-5. It checks that the deployer holds no role. On a network other than testnet, a deployer that is the admin is a FAIL.
+5. It checks that the deployer holds no role. On a network other than testnet, a deployer that is the admin is a FAIL. One exception: a vault that reads the test oracle of the same deployment is a test vault, and its deployer can hold each role.
 6. It sends the seed deposit when the file has one.
 7. It prints each admin step (`start_epoch`) as commands for the signers: build, simulate, sign, send. The script does not need the admin key. Only when the file makes the deployer the admin (testnet only) does the script send the step itself.
 
@@ -474,6 +475,7 @@ Any other result is a fail, also a network fault and a read that gives no value.
 | `run_aquarius.sh` | A vault with the Aquarius adapter | One real trade in each direction: the balances, the event, the pool reserves, the adapter balance, and the resources of the call next to the network limits | `report_aquarius.json`: 22 pass, 0 fail |
 | `run_soroswap.sh` | A vault with the Soroswap adapter | One trade that the oracle cap must refuse, and one real trade in each direction | `report_soroswap.json`: 21 pass, 0 fail |
 | `run_stress.sh` | A test vault with `test-oracle` and `test-router`, the keeper of `indexer/` and the strategy engine | A staged market with the real keeper: a fall of 30%, a deviating quote, a pause with a crash under the floor, a stale quote, and the sale of all the XLM after the stop | `report_stress.json`: 27 pass, 0 fail |
+| `run_mainnet_proof.sh` | Part 1: a product vault, by simulation only. Part 2: a test vault that the script deploys with the code of the product vault | Part 1: allowlists, trade size, minimum output through the real pool, deposit cap, and the admin rights on `upgrade`, `lock_code`, `set_config`, `set_deposit_cap`. Part 2: minimum output, oracle cap, deviation on each leg, stale quote, floor, stop, latch, restart delay, exit in two assets, then the full exit and the merge of the throwaway account | `report_testnet.json`: 66 pass, 0 fail |
 
 `stellar_calls.sh` holds the shared functions of the scripts. Each script lists its variables at its top. Example:
 
@@ -487,6 +489,13 @@ VAULT=<vault id> OUTSIDER_ID=<identity with no role> \
 `run_scenarios.sh` changes the config, the roles, the pause state and the code lock of its vault. It refuses to run unless the oracle of the vault is `TEST_ORACLE`, `TEST_ROUTER` is an allowed router, and `SAFE` is the safe asset.
 
 `run_stress.sh` changes the config, the quotes, the pause state and the epoch of its vault, under the same three conditions. Each keeper cycle is one run of `indexer/src/scripts/keeper-once.ts`, which signs and sends its own transactions. The script needs a migrated database of the indexer, and it deletes the keeper state row of its vault in that database. At its end, also after an error, it puts back the stored config, the quotes and the pause state.
+
+`run_mainnet_proof.sh` is the proof for a network with real funds, at small amounts. Part 1 sends nothing. For part 2, the script deploys a test vault from the code that it fetches from the product vault, and it stops when the two wasm hashes differ. It needs a throwaway account with 50 XLM that holds no role in the product vault. At its end, also after an error, it exits the test vault, takes the XLM out of the test router and merges the account into `--return-to`. The test router and the test oracle have no access control: during the run, another account can move the funds of the test vault. Keep the amounts of the parameter file small.
+
+```sh
+safeguard-checks/run_mainnet_proof.sh --id <throwaway identity> --rpc-url <RPC URL> \
+  --product-vault <vault id> --return-to <account that gets the XLM back>
+```
 
 ## Tech stack
 

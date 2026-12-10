@@ -1,0 +1,886 @@
+{
+  "proof": "D7.4: slippage bounds, allowlists and floor checks",
+  "network": "testnet",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "rpc_url": "https://soroban-testnet.stellar.org",
+  "stellar_cli": "stellar 28.1.0 (c0f4d0da891bbf214c08b8c5035ae6db80e9a3bd)",
+  "started_at": "2026-12-09T20:10:59Z",
+  "ended_at": "2026-12-09T20:23:58Z",
+  "start_ledger": 6164681,
+  "end_ledger": 6164837,
+  "contracts": {
+    "xlm_asset_contract": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "proof_account": "GC3WMONNOTEEERH62FTTXFBOOBXHN6RFPZDQ2ALUE5BYX6MKG3V54PUP",
+    "product_vault": "CDN6LZEVNPUF5WF76WEASQUUUX7ILEYTO643PD7RNKROLN7XE2AIE2DP",
+    "product_admin": "GCVMSQERPE2AT3CM2VXIVSICT5VCNME3S5FAUEFJOLQU5DI7Z2KU5UP4",
+    "product_operator": "GAZ7USGS3DGRXY6I44IFBVQUDJO23DK5TXP5P76IYVKB4KXFQ75JXFH3",
+    "product_routers": [
+      "CABFM7VAX7UDSC7GZYKWU7L6IZAKN2BJ2JQP4WSCWGFASWF4LK5VJAZ7",
+      "CC5FIE4IVZV45L7JDXO346QTG22IK74EEECNWUNY7JGRQHF3EZI2YNAY"
+    ],
+    "product_oracle": "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63",
+    "return_to": "GAJZO5BNNTRRKCVXPARQLSEEC2CZO42MJYRHT7G6ATU5RLE2Q3PHAC3E",
+    "test_safe_asset": "CD7MAPT5P74SLYXCLOSSE26GAOFBOURVDGC5E5ZBAC2E4UXEWPWDNFUQ",
+    "test_safe_classic_asset": "TSAFE:GC3WMONNOTEEERH62FTTXFBOOBXHN6RFPZDQ2ALUE5BYX6MKG3V54PUP",
+    "test_vault": "CCGHZG5BITNLXRYKEZ2GFYN6CVN6WMQKEWV4WBGBNZFC7GOJJ24D73CU",
+    "test_router": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+    "test_oracle": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP"
+  },
+  "wasm_sha256": {
+    "product_vault": "fb2aeab28b06f589ec148108c5414d9e430fb360b673168b5badfa1c2232bbc6",
+    "test_vault": "fb2aeab28b06f589ec148108c5414d9e430fb360b673168b5badfa1c2232bbc6",
+    "test_router": "445aa206b7866f11ca12ef6d2cdeaa441e54cadad3e66c552a6d608a69101108",
+    "test_oracle": "7ef513899b5f036bea50ffe601d5efaa69f68f11edc2c3daf6647e4421014c7d"
+  },
+  "product_config": {
+    "allowed_routers": [
+      "CABFM7VAX7UDSC7GZYKWU7L6IZAKN2BJ2JQP4WSCWGFASWF4LK5VJAZ7",
+      "CC5FIE4IVZV45L7JDXO346QTG22IK74EEECNWUNY7JGRQHF3EZI2YNAY"
+    ],
+    "allowed_tokens": [
+      "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "CCGOHBOQ7IUMOCK4GZKZXFIQ6UY53USCCZ3CB65SHRYF24SKM7JYJ2BT"
+    ],
+    "asset_symbols": {
+      "CCGOHBOQ7IUMOCK4GZKZXFIQ6UY53USCCZ3CB65SHRYF24SKM7JYJ2BT": "USDC",
+      "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC": "XLM"
+    },
+    "cooldown_period": 60,
+    "decimals_offset": 3,
+    "deviation_bps": 500,
+    "entry_fee_bps": 30,
+    "floor_bps": 6000,
+    "lockin_bps": 1900,
+    "max_slippage_bps": 300,
+    "max_trade_size": "5000000000",
+    "mgmt_fee_bps": 0,
+    "perf_fee_bps": 0,
+    "reflector_id": "CCYOZJCOPG34LLQQ7N24YXBM7LL62R7ONMZ3G6WZAAYPB5OYKOMJRN63",
+    "restart_delay": 86400,
+    "safe_asset": "CCGOHBOQ7IUMOCK4GZKZXFIQ6UY53USCCZ3CB65SHRYF24SKM7JYJ2BT",
+    "staleness": 900
+  },
+  "test_config": {
+    "allowed_routers": [
+      "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6"
+    ],
+    "allowed_tokens": [
+      "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "CD7MAPT5P74SLYXCLOSSE26GAOFBOURVDGC5E5ZBAC2E4UXEWPWDNFUQ"
+    ],
+    "asset_symbols": {
+      "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC": "XLM",
+      "CD7MAPT5P74SLYXCLOSSE26GAOFBOURVDGC5E5ZBAC2E4UXEWPWDNFUQ": "TSAFE"
+    },
+    "cooldown_period": 0,
+    "decimals_offset": 3,
+    "deviation_bps": 500,
+    "entry_fee_bps": 30,
+    "floor_bps": 6000,
+    "lockin_bps": 1900,
+    "max_slippage_bps": 100,
+    "max_trade_size": "50000000",
+    "mgmt_fee_bps": 0,
+    "perf_fee_bps": 0,
+    "reflector_id": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+    "restart_delay": 120,
+    "safe_asset": "CD7MAPT5P74SLYXCLOSSE26GAOFBOURVDGC5E5ZBAC2E4UXEWPWDNFUQ",
+    "staleness": 900
+  },
+  "cases": [
+    {
+      "case": "part 2: deploy script ends with RESULT: PASS",
+      "expected": "exit 0",
+      "got": "exit 0",
+      "status": "pass",
+      "why": "vault-deploy.sh deployed the test contracts, compared their onchain code with the files, read each getter and constructor event, sent the seed deposit and start_epoch."
+    },
+    {
+      "case": "part 2: test vault runs the wasm of the product vault",
+      "expected": "fb2aeab28b06f589ec148108c5414d9e430fb360b673168b5badfa1c2232bbc6",
+      "got": "fb2aeab28b06f589ec148108c5414d9e430fb360b673168b5badfa1c2232bbc6",
+      "status": "pass",
+      "why": "Both hashes are the sha256 of the code that each contract runs, fetched onchain now. Equal hashes mean that the scenarios of part 2 run the code of the product vault."
+    },
+    {
+      "case": "part 1: token_in not in the allowlist",
+      "expected": "21",
+      "got": "21",
+      "status": "pass",
+      "why": "The simulation runs the deployed code of the product vault on the current ledger, with the authorization of the operator recorded, the current nonce and a far deadline. execute_strategy checks allowed_tokens before it calls a router or a token, and 21 comes only from that check. The other token is the test safe asset of this run."
+    },
+    {
+      "case": "part 1: token_out not in the allowlist",
+      "expected": "21",
+      "got": "21",
+      "status": "pass",
+      "why": "The simulation runs the deployed code of the product vault on the current ledger, with the authorization of the operator recorded, the current nonce and a far deadline. The token check covers token_out too."
+    },
+    {
+      "case": "part 1: router not in the allowlist",
+      "expected": "29",
+      "got": "29",
+      "status": "pass",
+      "why": "The simulation runs the deployed code of the product vault on the current ledger, with the authorization of the operator recorded, the current nonce and a far deadline. execute_strategy checks allowed_routers before any call to the router, and 29 comes only from that check. The other router is a working swap contract (the test router of this run)."
+    },
+    {
+      "case": "part 1: trade above max_trade_size",
+      "expected": "22",
+      "got": "22",
+      "status": "pass",
+      "why": "The simulation runs the deployed code of the product vault on the current ledger, with the authorization of the operator recorded, the current nonce and a far deadline. amount_in is max_trade_size + 1, read from get_config. The size check runs before the swap, and 22 comes only from that check."
+    },
+    {
+      "case": "part 1: realized output under min_amount_out",
+      "expected": "24",
+      "got": "24",
+      "status": "pass",
+      "why": "The simulation runs the deployed code of the product vault on the current ledger, with the authorization of the operator recorded, the current nonce and a far deadline. The simulation runs a real swap of 10000000 units through the first allowed router of the product vault and its pool. The vault measures the change of its own balance and compares it with min_amount_out, here 10 % over the oracle value. 24 comes only from that comparison, after the swap."
+    },
+    {
+      "case": "part 1: deposit over the deposit cap",
+      "expected": "49",
+      "got": "49",
+      "status": "pass",
+      "why": "The simulation runs deposit with assets = max_deposit + 1 and the authorization of the proof account recorded. The cap check runs before the token transfer, so the source needs no balance. 49 comes only from the cap check."
+    },
+    {
+      "case": "part 1: upgrade by a non-admin is refused",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass",
+      "why": "Enforce mode: the network checks each authorization entry as for a sent transaction. The call with the proof account as the source fails with an Auth error. The same call with the admin address as the source passes, so the refusal comes from the missing admin signature and not from the call or its arguments."
+    },
+    {
+      "case": "part 1: upgrade asks for the admin signature only",
+      "expected": "[[\"GCVMSQERPE2AT3CM2VXIVSICT5VCNME3S5FAUEFJOLQU5DI7Z2KU5UP4\",\"CDN6LZEVNPUF5WF76WEASQUUUX7ILEYTO643PD7RNKROLN7XE2AIE2DP\",\"upgrade\"]]",
+      "got": "[[\"GCVMSQERPE2AT3CM2VXIVSICT5VCNME3S5FAUEFJOLQU5DI7Z2KU5UP4\",\"CDN6LZEVNPUF5WF76WEASQUUUX7ILEYTO643PD7RNKROLN7XE2AIE2DP\",\"upgrade\"]]",
+      "status": "pass",
+      "why": "The recording simulation lists the signatures that the call needs: one entry, for the admin address, on this function of this vault. So no other account can give it."
+    },
+    {
+      "case": "part 1: lock_code by a non-admin is refused",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass",
+      "why": "Enforce mode: the network checks each authorization entry as for a sent transaction. The call with the proof account as the source fails with an Auth error. The same call with the admin address as the source passes, so the refusal comes from the missing admin signature and not from the call or its arguments."
+    },
+    {
+      "case": "part 1: lock_code asks for the admin signature only",
+      "expected": "[[\"GCVMSQERPE2AT3CM2VXIVSICT5VCNME3S5FAUEFJOLQU5DI7Z2KU5UP4\",\"CDN6LZEVNPUF5WF76WEASQUUUX7ILEYTO643PD7RNKROLN7XE2AIE2DP\",\"lock_code\"]]",
+      "got": "[[\"GCVMSQERPE2AT3CM2VXIVSICT5VCNME3S5FAUEFJOLQU5DI7Z2KU5UP4\",\"CDN6LZEVNPUF5WF76WEASQUUUX7ILEYTO643PD7RNKROLN7XE2AIE2DP\",\"lock_code\"]]",
+      "status": "pass",
+      "why": "The recording simulation lists the signatures that the call needs: one entry, for the admin address, on this function of this vault. So no other account can give it."
+    },
+    {
+      "case": "part 1: set_config by a non-admin is refused",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass",
+      "why": "Enforce mode: the network checks each authorization entry as for a sent transaction. The call with the proof account as the source fails with an Auth error. The same call with the admin address as the source passes, so the refusal comes from the missing admin signature and not from the call or its arguments."
+    },
+    {
+      "case": "part 1: set_config asks for the admin signature only",
+      "expected": "[[\"GCVMSQERPE2AT3CM2VXIVSICT5VCNME3S5FAUEFJOLQU5DI7Z2KU5UP4\",\"CDN6LZEVNPUF5WF76WEASQUUUX7ILEYTO643PD7RNKROLN7XE2AIE2DP\",\"set_config\"]]",
+      "got": "[[\"GCVMSQERPE2AT3CM2VXIVSICT5VCNME3S5FAUEFJOLQU5DI7Z2KU5UP4\",\"CDN6LZEVNPUF5WF76WEASQUUUX7ILEYTO643PD7RNKROLN7XE2AIE2DP\",\"set_config\"]]",
+      "status": "pass",
+      "why": "The recording simulation lists the signatures that the call needs: one entry, for the admin address, on this function of this vault. So no other account can give it."
+    },
+    {
+      "case": "part 1: set_deposit_cap by a non-admin is refused",
+      "expected": "refused",
+      "got": "refused",
+      "status": "pass",
+      "why": "Enforce mode: the network checks each authorization entry as for a sent transaction. The call with the proof account as the source fails with an Auth error. The same call with the admin address as the source passes, so the refusal comes from the missing admin signature and not from the call or its arguments."
+    },
+    {
+      "case": "part 1: set_deposit_cap asks for the admin signature only",
+      "expected": "[[\"GCVMSQERPE2AT3CM2VXIVSICT5VCNME3S5FAUEFJOLQU5DI7Z2KU5UP4\",\"CDN6LZEVNPUF5WF76WEASQUUUX7ILEYTO643PD7RNKROLN7XE2AIE2DP\",\"set_deposit_cap\"]]",
+      "got": "[[\"GCVMSQERPE2AT3CM2VXIVSICT5VCNME3S5FAUEFJOLQU5DI7Z2KU5UP4\",\"CDN6LZEVNPUF5WF76WEASQUUUX7ILEYTO643PD7RNKROLN7XE2AIE2DP\",\"set_deposit_cap\"]]",
+      "status": "pass",
+      "why": "The recording simulation lists the signatures that the call needs: one entry, for the admin address, on this function of this vault. So no other account can give it."
+    },
+    {
+      "case": "part 2: start: the epoch is live",
+      "expected": "true",
+      "got": "true",
+      "status": "pass",
+      "why": "vault-deploy.sh sent start_epoch after the seed deposit."
+    },
+    {
+      "case": "part 2: slippage: output under min_amount_out",
+      "expected": "24",
+      "got": "24",
+      "status": "pass",
+      "why": "The test router pays 50 % under the price. min_amount_out is 99 % of the fair output. 24 comes only from the check of the measured output against min_amount_out."
+    },
+    {
+      "case": "part 2: slippage: fill 1 bps over the cap, min_amount_out 1",
+      "expected": "43",
+      "got": "43",
+      "status": "pass",
+      "why": "min_amount_out is 1, under any bound. The fill is 1 bps worse than the oracle cap max_slippage_bps allows. 43 comes only from the check of the measured output against the oracle value less the cap."
+    },
+    {
+      "case": "part 2: slippage: fill exactly at the cap (simulation)",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "why": "The same trade with a fill exactly at the cap passes the simulation: the bound is max_slippage_bps, not a lower value."
+    },
+    {
+      "case": "part 2: slippage: fair trade is accepted",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "734337b15895eb17751b399e4a4f312421bbe4243f1dbae214a333c2c5ce018a",
+      "why": "A fair fill is sent and the network reports SUCCESS."
+    },
+    {
+      "case": "part 2: slippage: fair trade moves the nonce",
+      "expected": "1",
+      "got": "1",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: slippage: fair trade keeps the NAV",
+      "expected": "100000000",
+      "got": "100000000",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: slippage: fair trade pays TSAFE at the price",
+      "expected": "10000000",
+      "got": "10000000",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: deviation: trade that adds risk",
+      "expected": "41",
+      "got": "41",
+      "status": "pass",
+      "why": "The XLM quote is 10 % over its history, over deviation_bps. 41 is the deviation error."
+    },
+    {
+      "case": "part 2: deviation: deposit",
+      "expected": "41",
+      "got": "41",
+      "status": "pass",
+      "why": "The XLM quote deviates: a deposit uses the strict price rule."
+    },
+    {
+      "case": "part 2: deviation: withdraw",
+      "expected": "41",
+      "got": "41",
+      "status": "pass",
+      "why": "The XLM quote deviates: a withdraw at that price waits."
+    },
+    {
+      "case": "part 2: deviation: trade into the safe asset passes",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "b5670f02698e5dce2d5955d32049832c7a05cfcdf13e2b22dbb15e39d61c2a7c",
+      "why": "A trade into the safe asset passes a deviating price, so the vault can still sell in a fast fall."
+    },
+    {
+      "case": "part 2: deviation: the epoch does not move",
+      "expected": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100300902708\",\"initial\":\"100300902708\",\"stopped_at\":0}",
+      "got": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100300902708\",\"initial\":\"100300902708\",\"stopped_at\":0}",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: deviation on the safe leg: deposit",
+      "expected": "41",
+      "got": "41",
+      "status": "pass",
+      "why": "The safe asset quote is 10 % over its history. Each leg of a price is checked."
+    },
+    {
+      "case": "part 2: deviation on the safe leg: trade that adds risk",
+      "expected": "41",
+      "got": "41",
+      "status": "pass",
+      "why": "The safe asset quote deviates: a trade that adds risk is refused."
+    },
+    {
+      "case": "part 2: stale price: deposit",
+      "expected": "40",
+      "got": "40",
+      "status": "pass",
+      "why": "The XLM quote is staleness + 100 s old. 40 is the stale error, for each caller and each use."
+    },
+    {
+      "case": "part 2: stale price: withdraw",
+      "expected": "40",
+      "got": "40",
+      "status": "pass",
+      "why": "A stale quote stops a withdraw too."
+    },
+    {
+      "case": "part 2: stale price: trade into the safe asset",
+      "expected": "40",
+      "got": "40",
+      "status": "pass",
+      "why": "A stale quote stops a trade into the safe asset too."
+    },
+    {
+      "case": "part 2: price cases leave the epoch as it was",
+      "expected": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100300902708\",\"initial\":\"100300902708\",\"stopped_at\":0}",
+      "got": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100300902708\",\"initial\":\"100300902708\",\"stopped_at\":0}",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: floor: record_stop over the floor",
+      "expected": "47",
+      "got": "47",
+      "status": "pass",
+      "why": "The share value is over the floor: record_stop records no stop."
+    },
+    {
+      "case": "part 2: floor: staged value just over the floor",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: floor: not stopped",
+      "expected": "false",
+      "got": "false",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: floor: trade that adds risk and breaks the floor",
+      "expected": "28",
+      "got": "28",
+      "status": "pass",
+      "why": "The value is 50 bps over the floor. A trade that adds risk with a fill 300 bps under the price would put it under the floor. The cap is at its limit, so the oracle cap lets the fill pass, and 28 comes only from the floor check after the swap."
+    },
+    {
+      "case": "part 2: floor: the same trade at a fair fill (simulation)",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "why": "The same trade at a fair fill, with the stored config, passes the simulation: the refusal above comes from the fill under the floor."
+    },
+    {
+      "case": "part 2: stop: strategy_stopped after the fall",
+      "expected": "true",
+      "got": "true",
+      "status": "pass",
+      "why": "XLM falls 15 % more: the share value is under the floor."
+    },
+    {
+      "case": "part 2: stop: no stop is recorded yet",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: stop: record_stop latches the stop",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "15b9df6f79a5234ec47a667269cfa55d4ccf4bef23c1640dc362f0ed2ac336a7",
+      "why": "Anyone can record the stop on checked prices."
+    },
+    {
+      "case": "part 2: stop: the stop time is recorded",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: restart: start_epoch before restart_delay",
+      "expected": "48",
+      "got": "48",
+      "status": "pass",
+      "why": "start_epoch after a stop waits for restart_delay (120 s)."
+    },
+    {
+      "case": "part 2: latch: trade that adds risk",
+      "expected": "44",
+      "got": "44",
+      "status": "pass",
+      "why": "After the stop no trade may add risk. 44 is the stop error."
+    },
+    {
+      "case": "part 2: latch: deposit",
+      "expected": "44",
+      "got": "44",
+      "status": "pass",
+      "why": "After the stop the deposits are closed."
+    },
+    {
+      "case": "part 2: latch: trade into the safe asset passes",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "e0208b982c422837d03be411857e3a439cf2572c92d7267aa9ff737b5a9bda85",
+      "why": "After the stop a trade into the safe asset stays open."
+    },
+    {
+      "case": "part 2: latch: the trade writes no epoch value",
+      "expected": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100300902708\",\"initial\":\"100300902708\",\"stopped_at\":1796847545}",
+      "got": "{\"active\":true,\"floor\":\"60180541624\",\"hwm\":\"100300902708\",\"initial\":\"100300902708\",\"stopped_at\":1796847545}",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: two-asset exit: redeem_in_kind after the stop",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "742d7369f85178279f22263eceed2b4e01bb1f778f6063ccea4a79674e42b525",
+      "why": "After the stop redeem_in_kind pays the part of each token that the shares own."
+    },
+    {
+      "case": "part 2: two-asset exit: XLM part pro rata",
+      "expected": "8599999",
+      "got": "8599999",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: two-asset exit: TSAFE part pro rata",
+      "expected": "2470126",
+      "got": "2470126",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: two-asset exit: both assets are paid",
+      "expected": "true",
+      "got": "true",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: latch: the stop stays after the price recovers",
+      "expected": "true",
+      "got": "true",
+      "status": "pass",
+      "why": "The price is back at the start, over the floor. The recorded stop stays."
+    },
+    {
+      "case": "part 2: latch: the stop time does not move",
+      "expected": "1796847545",
+      "got": "1796847545",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: latch: trade that adds risk after the recovery",
+      "expected": "44",
+      "got": "44",
+      "status": "pass",
+      "why": "The recorded stop still refuses a trade that adds risk."
+    },
+    {
+      "case": "part 2: restart: start_epoch after restart_delay",
+      "expected": "yes",
+      "got": "yes",
+      "status": "pass",
+      "why": "start_epoch after restart_delay is sent and the network reports SUCCESS."
+    },
+    {
+      "case": "part 2: restart: the stop is cleared",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "part 2: restart: start_epoch while live",
+      "expected": "46",
+      "got": "46",
+      "status": "pass",
+      "why": "A live epoch cannot restart."
+    },
+    {
+      "case": "final exit: the test router holds no XLM",
+      "expected": "0",
+      "got": "0",
+      "status": "pass",
+      "why": "The test router pays XLM to any caller of swap, so it must hold none at the end."
+    },
+    {
+      "case": "final exit: redeem_in_kind of each share",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "0bfe74e1772043d1246fa142ce12d008c40a4af585dacfd57e14d11516988be7",
+      "why": "A full exit with each share of the proof account. Before a stop the vault pays XLM first."
+    },
+    {
+      "case": "final exit: each unit of XLM of the vault is paid",
+      "expected": "127884002",
+      "got": "127884002",
+      "status": "pass"
+    },
+    {
+      "case": "final exit: the vault holds no XLM",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "final exit: the proof account holds no share",
+      "expected": "0",
+      "got": "0",
+      "status": "pass"
+    },
+    {
+      "case": "final exit: account merge into RETURN_TO",
+      "expected": "ok",
+      "got": "ok",
+      "status": "pass",
+      "transaction": "45544e0a3287196a5034bcc61469b75bff24578b707446b4c93ee49519a7206e"
+    },
+    {
+      "case": "final exit: the proof account is closed",
+      "expected": "none",
+      "got": "none",
+      "status": "pass"
+    }
+  ],
+  "transactions": [
+    {
+      "transaction": "64ee7e8cfe6949009da1db263a6e9cbc326e03009b99fbd5dc1444261023b20a",
+      "function": "vault-deploy.sh test_router",
+      "result": "SUCCESS"
+    },
+    {
+      "transaction": "d9e275474a0592f1fb78f587fb1ef19efe2318184d0ca4c3726ba53bac14a6bd",
+      "function": "vault-deploy.sh test_router_market",
+      "result": "SUCCESS"
+    },
+    {
+      "transaction": "0e65e492d16076e004820525f6158e9e274cf6927df3ca1f31792803f75c89d3",
+      "function": "vault-deploy.sh test_oracle",
+      "result": "SUCCESS"
+    },
+    {
+      "transaction": "e798150b2bd834b41736ec01827cc5a8711f42a3231bb4624709dc4bf6c2d282",
+      "function": "vault-deploy.sh test_oracle_default",
+      "result": "SUCCESS"
+    },
+    {
+      "transaction": "93a15140f5c9e079c5443835e0d3c96f1e3f999a12fc5ab9213876e1006a000e",
+      "function": "vault-deploy.sh test_oracle_TSAFE",
+      "result": "SUCCESS"
+    },
+    {
+      "transaction": "45f2a88028fc306da78641a46f6ecf9b6a7b0c354856d6277ae5a32724f22686",
+      "function": "vault-deploy.sh test_oracle_XLM",
+      "result": "SUCCESS"
+    },
+    {
+      "transaction": "adb7b9c4dc13dd9f8decdd4dacaa399ba497bee673f8c6e52f6ea36b626eac2f",
+      "function": "vault-deploy.sh vault",
+      "result": "SUCCESS"
+    },
+    {
+      "transaction": "2f6d398fb8eaa15b27bbf1ad093e43935ec805592164eb3f2db4fbca1c3f783b",
+      "function": "vault-deploy.sh seed_deposit",
+      "result": "SUCCESS"
+    },
+    {
+      "transaction": "db23327ac6debcd676c01051d4d298316684330af5207f1c830b943938694ebf",
+      "function": "vault-deploy.sh admin_start_epoch",
+      "result": "SUCCESS"
+    },
+    {
+      "transaction": "cfbb2b4cb74c03443f1a963cdaddc667c9bad3bda0421166901ebefe34b3da60",
+      "function": "deploy the asset contract of TSAFE:GC3WMONNOTEEERH62FTTXFBOOBXHN6RFPZDQ2ALUE5BYX6MKG3V54PUP",
+      "result": "SUCCESS"
+    },
+    {
+      "transaction": "17d62ac21c503adb9e761a9e0d44b64c7f013fc8e36958f5b1ae8bb89c02e5aa",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set",
+      "result": "ok"
+    },
+    {
+      "transaction": "1e043c3c83acde05bdba507ac7e49ac4474fc56fba64f2927738c772fdaedbf9",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "1c03dac6960fa9731531637c42dadb8f0ac09cb86c9c19107a024e9770a37d7e",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "f2b417fe2f1e5419d6b0a460b9c349dd6ff4634513f0dc155b0f5f30dfc04c1e",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "386e4fc4553560ef29bdab7cca091918b46473a2d98b13bba3e3a0c317da02d3",
+      "contract": "CD7MAPT5P74SLYXCLOSSE26GAOFBOURVDGC5E5ZBAC2E4UXEWPWDNFUQ",
+      "function": "mint",
+      "result": "ok"
+    },
+    {
+      "transaction": "7d58376a62a547f4bdf260b37ee952948f587c3246d48bddd486ad6d060bfad4",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "aa5f979654e9580ac95a43da16005f7e534b41e84b2fd4ec76c00838b28be62d",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "4670e72869e1321bf8e875c7ceed7db0846f25e08ef4c7e965f48f90d524cd3e",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "50f69d29966661fdcbd2821c4afa815832cd5dcf71fc18308d1bdb734afd2399",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "734337b15895eb17751b399e4a4f312421bbe4243f1dbae214a333c2c5ce018a",
+      "contract": "CCGHZG5BITNLXRYKEZ2GFYN6CVN6WMQKEWV4WBGBNZFC7GOJJ24D73CU",
+      "function": "execute_strategy",
+      "result": "ok"
+    },
+    {
+      "transaction": "be6addc807fdcf3419763618cc7a94752781b5b9e3419e47374bd1902db754b3",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "7321fe0d32b1f8f7dc8e395f602d13037712d6829a46b3a3ef04934bc2719f5c",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "b5670f02698e5dce2d5955d32049832c7a05cfcdf13e2b22dbb15e39d61c2a7c",
+      "contract": "CCGHZG5BITNLXRYKEZ2GFYN6CVN6WMQKEWV4WBGBNZFC7GOJJ24D73CU",
+      "function": "execute_strategy",
+      "result": "ok"
+    },
+    {
+      "transaction": "7f7383817d07a3aeda3df3fea3bb6398be9e0e9fdba35e2c3a268051acc2fa13",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "c02394383771d7c189bce9cad8ca7a50667fc6d00a35988a4c87236b89fe3a07",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "7005f0d134e225d40f8ce67cb46e56aec7b9b9a7ca086152f9092ec433ad94e4",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "c11173ae3d47684f7aff798f137ce8ee06c6f65976786a7cb639e8619b8b2306",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "2f46fc655537ab59c39af734b4a53b628794d98baa45ad4d6ec32281202f6510",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "a782a23da5db2f63885ff89c7fbe345846812570d0936f7166d84785e62a8ac3",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "ac0bd8bb1bb94780e885fd225f012947cf70407fffe502b4d0f032f9c114cc63",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "cba62750a2e8f80b53260c41bb6187ab9fc02cea9e3d34175fff70b424de275a",
+      "contract": "CD7MAPT5P74SLYXCLOSSE26GAOFBOURVDGC5E5ZBAC2E4UXEWPWDNFUQ",
+      "function": "mint",
+      "result": "ok"
+    },
+    {
+      "transaction": "9a1662897406d53b0f97e232b1734a59f830cfb6ff9deeade107548f87338c66",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "0b38e0d8282cde0c9f7057f81e03fcb4ca6995d460f3e8fe3236bdeca7383d0b",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "bbc7e952f67a961b748184df443dfb3bd073a81068db13149c2ae772ff5e605a",
+      "contract": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+      "function": "transfer",
+      "result": "ok"
+    },
+    {
+      "transaction": "b3324ba84ceee00055f938cc2795c5d04dfd26f1fc37c2d7b8fc93fa8d0a5090",
+      "contract": "CCGHZG5BITNLXRYKEZ2GFYN6CVN6WMQKEWV4WBGBNZFC7GOJJ24D73CU",
+      "function": "set_config",
+      "result": "ok"
+    },
+    {
+      "transaction": "33ffa6e8cabbcb47416816866e3e6a80438a6e1abfe02e0dbb5ef566d395bfb6",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "c18f4752d2b2588d63f7fbb6797db95257a102af8b8aaa0588a1709ea854df6f",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "5e5a92b079f906453b7907d853c849bc4a23bf3a1cced06c39a874ec7fb15e11",
+      "contract": "CCGHZG5BITNLXRYKEZ2GFYN6CVN6WMQKEWV4WBGBNZFC7GOJJ24D73CU",
+      "function": "set_config",
+      "result": "ok"
+    },
+    {
+      "transaction": "87551a3c2dcdda8a8f34388f3c497bbfb0cf1f2cdeb81cb798b0a32f447e1e3a",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "4743795ffd14c34cef85dfe336a864b1fdc8484a0077fe754ff953888e974d60",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "15b9df6f79a5234ec47a667269cfa55d4ccf4bef23c1640dc362f0ed2ac336a7",
+      "contract": "CCGHZG5BITNLXRYKEZ2GFYN6CVN6WMQKEWV4WBGBNZFC7GOJJ24D73CU",
+      "function": "record_stop",
+      "result": "ok"
+    },
+    {
+      "transaction": "e0208b982c422837d03be411857e3a439cf2572c92d7267aa9ff737b5a9bda85",
+      "contract": "CCGHZG5BITNLXRYKEZ2GFYN6CVN6WMQKEWV4WBGBNZFC7GOJJ24D73CU",
+      "function": "execute_strategy",
+      "result": "ok"
+    },
+    {
+      "transaction": "742d7369f85178279f22263eceed2b4e01bb1f778f6063ccea4a79674e42b525",
+      "contract": "CCGHZG5BITNLXRYKEZ2GFYN6CVN6WMQKEWV4WBGBNZFC7GOJJ24D73CU",
+      "function": "redeem_in_kind",
+      "result": "ok"
+    },
+    {
+      "transaction": "b652e564669f5e5682c4dedb66445b9ce98836e6b2d472b3a80d9d8a7c10b5de",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "4c49e44fd3b10886255e7543d7cc739968b66a29cf10b393b52a55874eaa843e",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "0c60fe64d90e2225734cfe9f308ea076abb483b93f9f5c0355c940cd4a2fbbb7",
+      "contract": "CCGHZG5BITNLXRYKEZ2GFYN6CVN6WMQKEWV4WBGBNZFC7GOJJ24D73CU",
+      "function": "start_epoch",
+      "result": "ok"
+    },
+    {
+      "transaction": "3700e597ac38506af9b292a180b021e178463200d4f6d65d4a8629b1fbaae23d",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set",
+      "result": "ok"
+    },
+    {
+      "transaction": "8cc61e56ab91bf824426fafc1ee8a0b164299857462dc9b626738a8d0ea108c5",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "c8019f5f8d5d4a3436ce1b06d2bd176271623057c507ccfef9454563f28fb0fc",
+      "contract": "CDKOCJHFYLDHKLC5X6WLPJLETXL5MKSBAZD3UJDMY5U7GGM2WOL4U7NP",
+      "function": "set_symbol",
+      "result": "ok"
+    },
+    {
+      "transaction": "2213fa1aaf07eec23dbef231344ba9f9685f8c7709f2e18eebb1fcb0f2e9324d",
+      "contract": "CBL4XX55O7IGFFHQ4AYYWLDIS5L5XHZ367ZMPDK4GWYSBVULBRJ7BTC6",
+      "function": "set_market",
+      "result": "ok"
+    },
+    {
+      "transaction": "53c0923197c8067a8ccb4f7f58f5fec7020df006dd1ef30468adda3949f2d630",
+      "contract": "CD7MAPT5P74SLYXCLOSSE26GAOFBOURVDGC5E5ZBAC2E4UXEWPWDNFUQ",
+      "function": "mint",
+      "result": "ok"
+    },
+    {
+      "transaction": "db43c609f14e0228c99872f8e4f2a0b894d2efdbd006174e05722157a4229c33",
+      "contract": "CCGHZG5BITNLXRYKEZ2GFYN6CVN6WMQKEWV4WBGBNZFC7GOJJ24D73CU",
+      "function": "execute_strategy",
+      "result": "ok"
+    },
+    {
+      "transaction": "73742ad9fd841f1ecd3384c37a86141d84fa75fbc2ae8afe96e762615a2d8d53",
+      "contract": "CD7MAPT5P74SLYXCLOSSE26GAOFBOURVDGC5E5ZBAC2E4UXEWPWDNFUQ",
+      "function": "mint",
+      "result": "ok"
+    },
+    {
+      "transaction": "d092be633073409e35d0de7f6583e43706db7303aee1e5d41d8f13e98f2d5efa",
+      "contract": "CCGHZG5BITNLXRYKEZ2GFYN6CVN6WMQKEWV4WBGBNZFC7GOJJ24D73CU",
+      "function": "execute_strategy",
+      "result": "ok"
+    },
+    {
+      "transaction": "c5e31feb6ea3606820fac24e82ff2ac554298a48c420c1ab93a325bae13ba780",
+      "contract": "CD7MAPT5P74SLYXCLOSSE26GAOFBOURVDGC5E5ZBAC2E4UXEWPWDNFUQ",
+      "function": "mint",
+      "result": "ok"
+    },
+    {
+      "transaction": "0bfe74e1772043d1246fa142ce12d008c40a4af585dacfd57e14d11516988be7",
+      "contract": "CCGHZG5BITNLXRYKEZ2GFYN6CVN6WMQKEWV4WBGBNZFC7GOJJ24D73CU",
+      "function": "redeem_in_kind",
+      "result": "ok"
+    },
+    {
+      "transaction": "45544e0a3287196a5034bcc61469b75bff24578b707446b4c93ee49519a7206e",
+      "function": "account merge into GAJZO5BNNTRRKCVXPARQLSEEC2CZO42MJYRHT7G6ATU5RLE2Q3PHAC3E",
+      "result": "SUCCESS"
+    }
+  ],
+  "totals": {
+    "cases": 66,
+    "pass": 66,
+    "fail": 0,
+    "sent_transactions": 57,
+    "fees_charged_stroops": 15038278,
+    "proof_account_start_stroops": 100000000000,
+    "proof_account_before_merge_stroops": 99984961822,
+    "returned_by_merge_stroops": 99984961722,
+    "net_cost_stroops": 15038278
+  },
+  "RESULT": "PASS"
+}

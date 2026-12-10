@@ -1,0 +1,73 @@
+{
+  "_about": "Mainnet test vault of safeguard-checks/run_mainnet_proof.sh (part 2 of the D7.4 proof). It runs the code of the product vault with a test oracle, a test router and a test safe asset that the proof account issues, and a short restart_delay. One throwaway account deploys it and holds each role. The proof script fills each value in capitals (PROOF_ACCOUNT, BASE_ASSET, TEST_SAFE) and runs deployment/vault-deploy.sh with the filled copy: do not give this file to vault-deploy.sh. No secret in this file. Each value of proof, vault.config, vault.deposit_cap, seed_deposit.amount and of the test quotes is a PARAM: risk parameter, set per deployment.",
+  "network": "mainnet",
+  "network_passphrase": "Public Global Stellar Network ; September 2015",
+  "rpc_url": "https://mainnet.sorobanrpc.com",
+  "wasm_dir": "target/wasm32v1-none/release",
+  "proof": {
+    "_values": "Base units with 7 decimals. PARAM: risk parameter, set per deployment.",
+    "test_safe_code": "TSAFE",
+    "trade": "10000000",
+    "router_test_safe": "100000000000",
+    "floor_margin_bps": 50,
+    "bad_fill_bps": 300,
+    "min_start_balance": "500000000"
+  },
+  "test_router": {
+    "_market": "XLM is the base, the test safe asset is the risky side of the test router. 10000 bps: 1 XLM for 1 TSAFE, as the test quotes below.",
+    "market": {
+      "base": "BASE_ASSET",
+      "risky": "TEST_SAFE",
+      "price_bps": 10000,
+      "slippage_bps": 0
+    }
+  },
+  "test_oracle": {
+    "_quotes": "USD prices with 14 decimals, as Reflector. 1.0 for each symbol, with a history at the same price.",
+    "default_quote": { "price": "100000000000000", "age": 0, "history": "100000000000000" },
+    "symbol_quotes": {
+      "XLM": { "price": "100000000000000", "age": 0, "history": "100000000000000" },
+      "TSAFE": { "price": "100000000000000", "age": 0, "history": "100000000000000" }
+    }
+  },
+  "vault": {
+    "_roles": "The throwaway proof account holds each role. vault-deploy.sh accepts this only for a vault with a test oracle.",
+    "admin": "PROOF_ACCOUNT",
+    "operator": "PROOF_ACCOUNT",
+    "guardian": "PROOF_ACCOUNT",
+    "fee_recipient": "PROOF_ACCOUNT",
+    "_asset": "The base asset of the product vault. The proof script stops unless it is the XLM asset contract of the network.",
+    "asset": "BASE_ASSET",
+    "name": "Cushion proof vault (test)",
+    "symbol": "cPROOF",
+    "_config": "PARAM: risk parameter, set per deployment. restart_delay is short (120 s) so that the run ends in minutes. mgmt_fee_bps and perf_fee_bps are 0.",
+    "config": {
+      "max_trade_size": "50000000",
+      "cooldown_period": 0,
+      "allowed_tokens": ["BASE_ASSET", "TEST_SAFE"],
+      "allowed_routers": ["@test_router"],
+      "max_slippage_bps": 100,
+      "safe_asset": "TEST_SAFE",
+      "floor_bps": 6000,
+      "lockin_bps": 1900,
+      "restart_delay": 120,
+      "reflector_id": "@test_oracle",
+      "asset_symbols": {
+        "BASE_ASSET": "XLM",
+        "TEST_SAFE": "TSAFE"
+      },
+      "deviation_bps": 500,
+      "staleness": 900,
+      "decimals_offset": 3,
+      "mgmt_fee_bps": 0,
+      "perf_fee_bps": 0,
+      "entry_fee_bps": 30
+    },
+    "deposit_cap": "200000000"
+  },
+  "seed_deposit": {
+    "amount": "100000000",
+    "receiver": "PROOF_ACCOUNT"
+  },
+  "admin_steps": ["start_epoch"]
+}
