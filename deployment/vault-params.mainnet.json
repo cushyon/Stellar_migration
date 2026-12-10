@@ -1,0 +1,65 @@
+{
+  "_about": "Mainnet product vault. Real Reflector feed, one Aquarius adapter on the concentrated XLM/USDC pool. No secret in this file. Each value of vault.config, vault.deposit_cap and seed_deposit is a PARAM: risk parameter, set per deployment.",
+  "network": "mainnet",
+  "network_passphrase": "Public Global Stellar Network ; September 2015",
+  "rpc_url": "https://mainnet.sorobanrpc.com",
+  "wasm_dir": "target/wasm32v1-none/release",
+  "expected_wasm_sha256": {
+    "_source": "sha256 of each file of the release build v1.0.0. The script stops when a local file has another hash.",
+    "aquarius_adapter": "496f77eafaade708c793f0e3ba1bf0c9448c293bec8859e8435bc04ec743eb9c",
+    "vault": "b8886dec04f24ad0c0ba1a4cf265abdbdd2f6a19f8ebca72aec73d285f59bc3e"
+  },
+  "aquarius_adapter": {
+    "_source": "Aquarius concentrated XLM/USDC pool on mainnet, fee 10 bps",
+    "pool": "CBBMQBNHB2FYVZYV7VNHOJHUMTFJLR4PUMRVQYNW6RHIKZO2NQMIBUCV"
+  },
+  "vault": {
+    "_roles": "The admin is a multisig account. Each role has its own key. The deployer holds no role.",
+    "admin": "GB74BEDPANTWF6PDZYG4J255MZFDMOA3TXH6R6FGJQCMHBZNJQLLMGZN",
+    "operator": "GDBYYKWUDSNWGNYGSNR7NKNGFQMC4XDJEDYVSZSFAMLCDNP4EIIUXXSP",
+    "guardian": "GAYSOWGMKJQA3XGELTADMTD3ANYU443QVMTABV2QNNWZFCMHOWGUS6L5",
+    "fee_recipient": "GA2LKQIDGTEVPRMDDZQYAMI6ZPNSVWPKV7DQUIKQFJZ6Y4R2UONWHP66",
+    "_asset": "XLM asset contract on mainnet",
+    "asset": "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA",
+    "name": "Cushion Vault Share",
+    "symbol": "cSHARE",
+    "_config": "Each value is a PARAM: risk parameter, set per deployment.",
+    "config": {
+      "max_trade_size": "100000000000",
+      "cooldown_period": 60,
+      "allowed_tokens": [
+        "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA",
+        "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75"
+      ],
+      "allowed_routers": [
+        "@aquarius_adapter"
+      ],
+      "max_slippage_bps": 300,
+      "safe_asset": "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+      "floor_bps": 6000,
+      "lockin_bps": 1900,
+      "restart_delay": 86400,
+      "reflector_id": "CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN",
+      "asset_symbols": {
+        "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA": "XLM",
+        "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75": "USDC"
+      },
+      "deviation_bps": 500,
+      "staleness": 900,
+      "decimals_offset": 3,
+      "mgmt_fee_bps": 100,
+      "perf_fee_bps": 2000,
+      "entry_fee_bps": 30
+    },
+    "_deposit_cap": "PARAM: risk parameter, set per deployment. Base units (7 decimals): 100,000 XLM.",
+    "deposit_cap": "1000000000000"
+  },
+  "seed_deposit": {
+    "_amount": "PARAM: risk parameter, set per deployment. 10 XLM from the deployer to the treasury.",
+    "amount": "100000000",
+    "receiver": "GA2LKQIDGTEVPRMDDZQYAMI6ZPNSVWPKV7DQUIKQFJZ6Y4R2UONWHP66"
+  },
+  "admin_steps": [
+    "start_epoch"
+  ]
+}

@@ -81,8 +81,9 @@ export const NETWORK_ENTRIES: Record<StellarNetwork, NetworkEntry> = {
         ...vaultText.cushion,
         // The home page and /vaults open /vaults/cushion.
         vaultId: "cushion",
-        // Empty until the mainnet vault is deployed. A mainnet build stops while it is empty.
-        contractId: "",
+        // Mainnet deployment of 2026-12-10 (release v1.0.0): XLM base and risky leg,
+        // Circle USDC as the safe leg, Reflector oracle, Aquarius adapter.
+        contractId: "CAWBKLJGJ7LHFHV47D2YLFGSSBVNWV73V5Q5A4WMBPLHBAQCNWQK23ML",
         // The page reads the safe asset of the vault onchain. These two show until that read answers.
         safeSymbol: "USDC",
         safeIcon: "/icons/usdc.svg",

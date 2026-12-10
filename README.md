@@ -336,6 +336,7 @@ DEPLOYER=<identity> deployment/vault-deploy.sh deployment/vault-params.testnet.j
 | `deployment/vault-params.testnet.json` | A vault with the Reflector testnet feed, the Aquarius adapter and the Soroswap adapter. The admin is not the deployer |
 | `deployment/vault-params.testnet-staged.json` | A vault for `safeguard-checks/run_scenarios.sh` and `run_stress.sh`: test oracle, test router, a short `restart_delay`. The deployer is the admin (testnet only) |
 | `deployment/vault-params.mainnet-proof.json` | A test vault for `safeguard-checks/run_mainnet_proof.sh`: test oracle, test router, a test safe asset, small amounts. The script fills in the addresses. A throwaway account holds each role |
+| `deployment/vault-params.mainnet.json` | The mainnet vault: Reflector mainnet feed, one Aquarius adapter, the sha256 of each release file. The deployer holds no role. Run it with `WASM_DIR=<folder of the release files>` (see [Mainnet deployment](#mainnet-deployment)) |
 
 The script, in order:
 
@@ -363,6 +364,58 @@ stellar contract deploy \
 ```
 
 The share decimals are not an argument: they are the decimals of the base asset plus `decimals_offset`.
+
+### Mainnet deployment
+
+The vault is on Stellar mainnet since 2026-12-10 (ledger 65,921,949). Its code is the release build of the tag `v1.0.0`.
+
+| Item | Mainnet value |
+|---|---|
+| Vault | [`CAWBKLJGJ7LHFHV47D2YLFGSSBVNWV73V5Q5A4WMBPLHBAQCNWQK23ML`](https://stellar.expert/explorer/public/contract/CAWBKLJGJ7LHFHV47D2YLFGSSBVNWV73V5Q5A4WMBPLHBAQCNWQK23ML) |
+| Aquarius adapter | [`CBENBWPABVW7WKJR4QNIUVRXJ4QUMUUA2XAKDTWWWFLGFFA5WZEK6EJU`](https://stellar.expert/explorer/public/contract/CBENBWPABVW7WKJR4QNIUVRXJ4QUMUUA2XAKDTWWWFLGFFA5WZEK6EJU) |
+| Vault Wasm sha256 | `b8886dec04f24ad0c0ba1a4cf265abdbdd2f6a19f8ebca72aec73d285f59bc3e` ([release](https://github.com/cushyon/Stellar_migration/releases/tag/v1.0.0_strategy-vault_cli28.1.0)) |
+| Adapter Wasm sha256 | `496f77eafaade708c793f0e3ba1bf0c9448c293bec8859e8435bc04ec743eb9c` ([release](https://github.com/cushyon/Stellar_migration/releases/tag/v1.0.0_aquarius-adapter_cli28.1.0)) |
+| Base asset (XLM) | `CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA` |
+| Safe asset (USDC of Circle) | `CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75` |
+| Price feed (Reflector) | `CAFJZQWSED6YAWZU3GWRTOCNPPCGBN32L7QV43XX5LZLFTK6JLN34DLN` |
+| Aquarius pool (XLM/USDC, concentrated, fee 10 bps) | `CBBMQBNHB2FYVZYV7VNHOJHUMTFJLR4PUMRVQYNW6RHIKZO2NQMIBUCV` |
+| Admin (account with three signers, threshold 2) | `GB74BEDPANTWF6PDZYG4J255MZFDMOA3TXH6R6FGJQCMHBZNJQLLMGZN` |
+| Operator (keeper) | `GDBYYKWUDSNWGNYGSNR7NKNGFQMC4XDJEDYVSZSFAMLCDNP4EIIUXXSP` |
+| Guardian | `GAYSOWGMKJQA3XGELTADMTD3ANYU443QVMTABV2QNNWZFCMHOWGUS6L5` |
+| Fee recipient | `GA2LKQIDGTEVPRMDDZQYAMI6ZPNSVWPKV7DQUIKQFJZ6Y4R2UONWHP66` |
+| Deposit cap | 100,000 XLM |
+
+The config values are in `deployment/vault-params.mainnet.json`. The allowlist of routers holds only the Aquarius adapter. The first epoch started on 2026-12-10 with `start_epoch`, signed by two of the three admin signers (transaction `1f1a0af4ea0bfc12971763207eeef204db948a2ff1114be68caf60aa5badd0db`).
+
+**How the code links to the source.** The workflow `.github/workflows/contract-release-build.yml` runs on a version tag. It runs the contract tests, then it builds each contract with the build workflow of stellar.expert and publishes the Wasm in a GitHub release. The deployment used these release files: the parameter file pins the sha256 of each file, and `deployment/vault-deploy.sh` stops when a file has another hash. To check the onchain code:
+
+```sh
+stellar contract fetch --id CAWBKLJGJ7LHFHV47D2YLFGSSBVNWV73V5Q5A4WMBPLHBAQCNWQK23ML \
+  --rpc-url https://mainnet.sorobanrpc.com \
+  --network-passphrase "Public Global Stellar Network ; September 2015" --out-file vault.wasm
+shasum -a 256 vault.wasm
+gh release download v1.0.0_strategy-vault_cli28.1.0 -R cushyon/Stellar_migration
+shasum -a 256 strategy-vault_v1.0.0.wasm
+```
+
+The two hashes are equal.
+
+**A call through the Soroban RPC.** Each entry point of the vault is a normal contract call. A deposit of 1 XLM:
+
+```sh
+stellar contract invoke --id CAWBKLJGJ7LHFHV47D2YLFGSSBVNWV73V5Q5A4WMBPLHBAQCNWQK23ML \
+  --source <identity> --rpc-url https://mainnet.sorobanrpc.com \
+  --network-passphrase "Public Global Stellar Network ; September 2015" \
+  -- deposit --from <G...> --assets 10000000 --receiver <G...>
+```
+
+**Trust on mainnet.**
+
+- The contracts have had no independent security audit yet. The deposit cap limits the value in the vault.
+- The admin is an account with three signers of weight 1 and a threshold of 2, so each admin call needs two signatures. The admin can change the config and the roles, and it can replace the code of the vault. `code_locked()` gives `false`.
+- The issuer of USDC can freeze a USDC balance (its account has the flag "revocable"). It cannot take a balance back (no flag "clawback"). Flags read on 2026-12-10.
+- Aquarius can stop the swaps of the pool and can replace the pool code (see [Adapters](#adapters)).
+- The price feed is the Reflector contract above. The vault refuses a price that is older than `staleness`. A deposit, an exit and a trade that adds risk also fail when the price deviates more than `deviation_bps` from the recent rounds (see [Oracle](#oracle)).
 
 ## How to run the frontend
 
