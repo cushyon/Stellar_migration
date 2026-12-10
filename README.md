@@ -393,6 +393,8 @@ The config values of the deployment are in `deployment/vault-params.mainnet.json
 
 The allowlist of routers holds the Aquarius adapter and the Soroswap adapter. The vault started with the Aquarius adapter only. The admin added the Soroswap adapter on 2026-12-10 with `set_config`, signed by two of the three admin signers (transaction `496aabde3b1b0080155d51e66502fede47976e76c75c697f942f9e1a6aafe628`, ledger 65,926,626). No other config value changed. The keeper trades through the Aquarius adapter.
 
+The safeguard proof ran on mainnet on 2026-12-10 (ledgers 65,927,020 to 65,927,180): 66 cases pass, 0 fail. Part 1 is a set of simulations on this vault. Part 2 uses a test vault with the same code hash, `CD3ZIMP4HJKRV74ZLGVXRLEVWXSWW5I3VWTACOULTRO7FDYCPXMNJT6S`. The report is `safeguard-checks/report_mainnet.json` (see [Safeguard checks](#safeguard-checks-safeguard-checks)).
+
 **How the code links to the source.** The workflow `.github/workflows/contract-release-build.yml` runs on a version tag. It runs the contract tests, then it builds each contract with the build workflow of stellar.expert and publishes the Wasm in a GitHub release. The deployment used these release files: the parameter file pins the sha256 of each file, and `deployment/vault-deploy.sh` stops when a file has another hash. To check the onchain code:
 
 ```sh
@@ -535,7 +537,7 @@ Any other result is a fail, also a network fault and a read that gives no value.
 | `run_aquarius.sh` | A vault with the Aquarius adapter | One real trade in each direction: the balances, the event, the pool reserves, the adapter balance, and the resources of the call next to the network limits | `report_aquarius.json`: 22 pass, 0 fail |
 | `run_soroswap.sh` | A vault with the Soroswap adapter | One trade that the oracle cap must refuse, and one real trade in each direction | `report_soroswap.json`: 21 pass, 0 fail |
 | `run_stress.sh` | A test vault with `test-oracle` and `test-router`, the keeper of `indexer/` and the strategy engine | A staged market with the real keeper: a fall of 30%, a deviating quote, a pause with a crash under the floor, a stale quote, and the sale of all the XLM after the stop | `report_stress.json`: 27 pass, 0 fail |
-| `run_mainnet_proof.sh` | Part 1: a product vault, by simulation only. Part 2: a test vault that the script deploys with the code of the product vault | Part 1: allowlists, trade size, minimum output through the real pool, deposit cap, and the admin rights on `upgrade`, `lock_code`, `set_config`, `set_deposit_cap`. Part 2: minimum output, oracle cap, deviation on each leg, stale quote, floor, stop, latch, restart delay, exit in two assets, then the full exit and the merge of the throwaway account | `report_testnet.json`: 66 pass, 0 fail |
+| `run_mainnet_proof.sh` | Part 1: a product vault, by simulation only. Part 2: a test vault that the script deploys with the code of the product vault | Part 1: allowlists, trade size, minimum output through the real pool, deposit cap, and the admin rights on `upgrade`, `lock_code`, `set_config`, `set_deposit_cap`. Part 2: minimum output, oracle cap, deviation on each leg, stale quote, floor, stop, latch, restart delay, exit in two assets, then the full exit and the merge of the throwaway account | `report_testnet.json`: 66 pass, 0 fail. `report_mainnet.json` (mainnet, 2026-12-10): 66 pass, 0 fail |
 
 `stellar_calls.sh` holds the shared functions of the scripts. Each script lists its variables at its top. Example:
 
