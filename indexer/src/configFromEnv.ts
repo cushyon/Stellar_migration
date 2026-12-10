@@ -373,7 +373,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     .split(",")
     .map((host) => host.trim())
     .filter(Boolean);
-  let engineUrl = text("STRATEGY_ENGINE_URL");
+  // The keeper adds "/strategy/stellar". A slash at the end gives "//strategy/stellar": the engine
+  // answers 404 to the keeper but 401 to the preflight probe, so the preflight passes.
+  let engineUrl = text("STRATEGY_ENGINE_URL")?.replace(/\/+$/, "");
   if (engineUrl === undefined) {
     if (mainnet && runsCycle) problems.push("STRATEGY_ENGINE_URL has no value. On mainnet it has no default.");
     engineUrl = mainnet ? "" : TESTNET_ENGINE_URL;

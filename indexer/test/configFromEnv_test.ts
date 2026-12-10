@@ -307,6 +307,12 @@ describe("mainnet", () => {
     }
   });
 
+  test("STRATEGY_ENGINE_URL loses the slashes at its end", () => {
+    for (const url of ["https://engine.example.invalid/", "https://engine.example.invalid//"]) {
+      assert.equal(loadConfig(mainnetEnv({ STRATEGY_ENGINE_URL: url })).keeper.engineUrl, "https://engine.example.invalid");
+    }
+  });
+
   test("STRATEGY_ENGINE_HTTP_HOSTS accepts one named private host, for the engine only", () => {
     const privateUrl = "http://engine.internal:8000";
     const config = loadConfig(
