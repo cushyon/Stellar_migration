@@ -1,0 +1,51 @@
+name: contract release build
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  id-token: write
+  contents: write
+  attestations: write
+
+jobs:
+  contract-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - run: rustup toolchain install
+      - run: cargo test --workspace --locked
+
+  strategy-vault:
+    needs: contract-tests
+    uses: stellar-expert/soroban-build-workflow/.github/workflows/release.yml@6b16426dd3a61715ddddf83a2df322a6371fe071 # v28.1.0
+    with:
+      release_name: ${{ github.ref_name }}
+      release_description: 'Cushion strategy vault'
+      package: strategy-vault
+    secrets:
+      release_token: ${{ secrets.GITHUB_TOKEN }}
+
+  soroswap-adapter:
+    needs: contract-tests
+    uses: stellar-expert/soroban-build-workflow/.github/workflows/release.yml@6b16426dd3a61715ddddf83a2df322a6371fe071 # v28.1.0
+    with:
+      release_name: ${{ github.ref_name }}
+      release_description: 'Cushion Soroswap adapter'
+      package: soroswap-adapter
+    secrets:
+      release_token: ${{ secrets.GITHUB_TOKEN }}
+
+  aquarius-adapter:
+    needs: contract-tests
+    uses: stellar-expert/soroban-build-workflow/.github/workflows/release.yml@6b16426dd3a61715ddddf83a2df322a6371fe071 # v28.1.0
+    with:
+      release_name: ${{ github.ref_name }}
+      release_description: 'Cushion Aquarius adapter'
+      package: aquarius-adapter
+    secrets:
+      release_token: ${{ secrets.GITHUB_TOKEN }}
