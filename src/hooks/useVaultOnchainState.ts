@@ -18,9 +18,11 @@ export interface VaultOnchainState {
   account: Read<AccountBalance> | null;
   /** Set when the vault reports another asset or other decimals than the configuration. */
   identityProblem: string | null;
+  /** The time when the batch of the snapshot started, in milliseconds. Null until the first batch answers. */
+  readAt: number | null;
 }
 
-const EMPTY: VaultOnchainState = { snapshot: null, account: null, identityProblem: null };
+const EMPTY: VaultOnchainState = { snapshot: null, account: null, identityProblem: null, readAt: null };
 
 const REFRESH_MS = 60_000;
 
@@ -53,13 +55,17 @@ export function useVaultOnchainState(
 
     const load = async () => {
       const mine = ++run;
-      lastStart = Date.now();
+      // The start and not the end: each value of the batch is at least as new as this time.
+      const startedAt = Date.now();
+      lastStart = startedAt;
       const [snapshot, account] = await Promise.all([
         readVaultSnapshot(contractId, address),
         address ? readAccountBalance(address) : Promise.resolve(null),
       ]);
       // An older batch that answers late does not replace a newer one.
-      if (active && mine === run) setState((previous) => ({ ...previous, snapshot, account }));
+      if (active && mine === run) {
+        setState((previous) => ({ ...previous, snapshot, account, readAt: startedAt }));
+      }
     };
 
     checkVaultIdentity(contractId, {

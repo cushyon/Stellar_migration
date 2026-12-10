@@ -81,6 +81,7 @@ export function priceAtOrBefore(prices: PriceAt[], tsSec: number): number | null
 }
 
 const seconds = (iso: string) => Math.floor(new Date(iso).getTime() / 1000);
+const tvlValue = (nav: bigint, decimals: number) => Number(nav) / 10 ** decimals;
 
 /**
  * The values of the chart. The base of the share price and of both returns is the first point
@@ -113,7 +114,7 @@ export function chartValues(
     const ts = seconds(h.ts);
     let value: number;
     if (type === "tvl") {
-      value = Number(BigInt(h.nav)) / 10 ** decimals;
+      value = tvlValue(BigInt(h.nav), decimals);
     } else if (type === "sharePrice") {
       // raw NAV/supply is ~10^-decimals_offset; index to 1.0000 at the first point of the period.
       value = firstSharePrice > 0 ? h.sharePrice / firstSharePrice : 1;
@@ -126,4 +127,28 @@ export function chartValues(
     }
     return { ts, value };
   });
+}
+
+/* ── Live point of the TVL series ── */
+
+export interface ChartPoint {
+  ts: number;
+  value: number;
+}
+
+/** A reading of `total_assets` on the chain as a point of the TVL series. */
+export function liveTvlPoint(readAtMs: number, totalAssets: bigint, decimals: number): ChartPoint {
+  return { ts: Math.floor(readAtMs / 1000), value: tvlValue(totalAssets, decimals) };
+}
+
+/**
+ * The series with the reading of the chain as its last point. After a transaction the chain has
+ * the new value at once, and the indexer has it some seconds later. The reading is added only
+ * when it is later than the last point and holds another value. An empty series stays empty.
+ */
+export function withLivePoint(series: ChartPoint[], live: ChartPoint): ChartPoint[] {
+  if (series.length === 0) return series;
+  const last = series[series.length - 1];
+  if (live.ts <= last.ts || live.value === last.value) return series;
+  return [...series, live];
 }

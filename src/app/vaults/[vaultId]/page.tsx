@@ -284,6 +284,8 @@ function VaultPerformancePanel({
           contractId={config.contractId}
           symbol={symbol}
           decimals={decimals}
+          liveAssets={totalAssets?.ok ? totalAssets.value : null}
+          liveReadAt={onchain.readAt}
         />
 
         <AllocationBar

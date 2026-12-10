@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { chartValues, PRICE_DAYS_MAX, priceAtOrBefore, priceDays, sameSeries, thinSeries } from "./chartSeries";
+import {
+  chartValues,
+  liveTvlPoint,
+  PRICE_DAYS_MAX,
+  priceAtOrBefore,
+  priceDays,
+  sameSeries,
+  thinSeries,
+  withLivePoint,
+} from "./chartSeries";
 
 const value = (p: { ts: number; value: number }) => p.value;
 const series = (n: number, at: (i: number) => number) => Array.from({ length: n }, (_, i) => ({ ts: i, value: at(i) }));
@@ -89,5 +98,49 @@ describe("chart values", () => {
     expect(priceDays("all", null, now)).toBe(31);
     // The price route gives 365 days at most.
     expect(priceDays("all", now - 800 * 86_400, now)).toBe(PRICE_DAYS_MAX);
+  });
+});
+
+describe("live point of the TVL series", () => {
+  // Mainnet figures of 2026-12-10: the history ends at 15 XLM, then a holder withdraws.
+  const ms = (iso: string) => new Date(iso).getTime();
+  const sec = (iso: string) => Math.floor(ms(iso) / 1000);
+  const history = [
+    { ts: "2026-12-10T18:21:01.475Z", nav: "130000000", sharePrice: 0.001004004837400186 },
+    { ts: "2026-12-10T18:39:31.079Z", nav: "150000000", sharePrice: 0.001004406321896265 },
+  ];
+  const series = chartValues(history, [], "tvl", 7) ?? [];
+  const afterWithdrawal = liveTvlPoint(ms("2026-12-10T18:40:51.300Z"), BigInt(120088144), 7);
+
+  it("values a reading as the chart values a point of the history", () => {
+    expect(afterWithdrawal).toEqual({ ts: sec("2026-12-10T18:40:51.000Z"), value: 12.0088144 });
+    const fromIndexer = { ts: "2026-12-10T18:41:03.242Z", nav: "120088144", sharePrice: 0.001004406324929192 };
+    expect(chartValues([fromIndexer], [], "tvl", 7)?.[0].value).toBe(afterWithdrawal.value);
+  });
+
+  it("adds a later reading with another value as the last point", () => {
+    const merged = withLivePoint(series, afterWithdrawal);
+    expect(merged.map((p) => p.value)).toEqual([13, 15, 12.0088144]);
+    expect(merged[2]).toBe(afterWithdrawal);
+    // The series itself does not change.
+    expect(series).toHaveLength(2);
+  });
+
+  it("keeps the series when the reading is not later than its last point", () => {
+    const sameSecond = liveTvlPoint(ms("2026-12-10T18:39:31.900Z"), BigInt(120088144), 7);
+    expect(withLivePoint(series, sameSecond)).toBe(series);
+    // The indexer has the new value: its point is later than the reading.
+    const caughtUp = [...series, { ts: sec("2026-12-10T18:41:03.242Z"), value: 12.0088144 }];
+    expect(withLivePoint(caughtUp, afterWithdrawal)).toBe(caughtUp);
+  });
+
+  it("keeps the series when the reading holds the same value", () => {
+    const same = liveTvlPoint(ms("2026-12-10T18:40:51.300Z"), BigInt(150000000), 7);
+    expect(withLivePoint(series, same)).toBe(series);
+  });
+
+  it("keeps an empty series empty", () => {
+    const empty: { ts: number; value: number }[] = [];
+    expect(withLivePoint(empty, afterWithdrawal)).toBe(empty);
   });
 });

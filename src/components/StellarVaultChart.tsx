@@ -22,7 +22,15 @@ import {
   AREA_COLOR,
   SURFACE_COLOR,
 } from "@/lib/graph";
-import { chartValues, priceDays, thinSeries, type ChartPeriod, type ChartType } from "@/lib/chartSeries";
+import {
+  chartValues,
+  liveTvlPoint,
+  priceDays,
+  thinSeries,
+  withLivePoint,
+  type ChartPeriod,
+  type ChartType,
+} from "@/lib/chartSeries";
 import { useIndexerReachable, useVaultHistory, usePriceHistory } from "@/hooks/useVaultData";
 import { chartText, readText } from "@/content/customerText";
 
@@ -82,10 +90,16 @@ export const StellarVaultChart = memo(function StellarVaultChart({
   contractId,
   symbol,
   decimals,
+  liveAssets,
+  liveReadAt,
 }: {
   contractId: string;
   symbol: string;
   decimals: number;
+  /** `total_assets` of the vault from the last reading of the chain. Null with no reading. */
+  liveAssets: bigint | null;
+  /** The time of that reading, in milliseconds. */
+  liveReadAt: number | null;
 }) {
   const [type, setType] = useState<GraphType>("tvl");
   const [period, setPeriod] = useState<Period>("30d");
@@ -96,7 +110,14 @@ export const StellarVaultChart = memo(function StellarVaultChart({
 
   // Null: the USD return has no XLM price at the first point of the period.
   const series = useMemo(() => chartValues(loaded ?? [], prices, type, decimals), [loaded, prices, type, decimals]);
-  const data = useMemo(() => (series ? thinSeries(series, (point) => point.value) : []), [series]);
+  // The chain has a new value before the indexer: the TVL then ends at the reading of the chain.
+  // TVL only: the page reads the value and the shares of the vault in two calls, and a share price
+  // from two moments can be wrong by the size of a deposit.
+  const shown = useMemo(() => {
+    if (!series || type !== "tvl" || liveAssets == null || liveReadAt == null) return series;
+    return withLivePoint(series, liveTvlPoint(liveReadAt, liveAssets, decimals));
+  }, [series, type, liveAssets, liveReadAt, decimals]);
+  const data = useMemo(() => (shown ? thinSeries(shown, (point) => point.value) : []), [shown]);
   const noUsdBase = series == null && (loaded?.length ?? 0) > 0;
 
 
