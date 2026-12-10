@@ -246,8 +246,8 @@ read_product() {
 auth_entries() { # id, source address, function, args...: [[address, contract, function], ...]
   local id=$1 src=$2 xdr simx
   shift 2
-  xdr=$(cli contract invoke --id "$id" --source "$src" --build-only -- "$@" 2>/dev/null) || return 0
-  simx=$(cli tx simulate --source-account "$src" "$xdr" 2>/dev/null) || return 0
+  xdr=$(build_call "$id" "$src" "$@") || return 0
+  simx=$(simulate_built "$src" "$xdr") || return 0
   "$STELLAR" xdr decode --type TransactionEnvelope --output json <<<"$simx" | jq -c '
     [.tx.tx.operations[0].body.invoke_host_function.auth[]
      | [(.credentials.address.address // "source_account"),

@@ -102,7 +102,43 @@ outcome_of() { # text
 # True when a CLI failure text is a network fault and no contract result.
 transport_fault() { # text
   printf '%s' "$1" | grep -q 'HostError' && return 1
-  printf '%s' "$1" | grep -qiE 'timeout|timed out|error sending request|connection|status code 5[0-9][0-9]|transport'
+  printf '%s' "$1" | grep -qiE 'timeout|timed out|error sending request|connection|status code 5[0-9][0-9]|status code 429|too many requests|transport'
+}
+
+# A call as an unsigned transaction, with no simulation. The build reads the
+# account and the contract interface only, so a failure gets up to two more
+# tries, 5 s apart.
+build_call() { # id, source address, function, args...
+  local id=$1 a=$2 xdr err try
+  shift 2
+  err=$(mktemp)
+  for try in 1 2 3; do
+    if xdr=$(cli contract invoke --id "$id" --source "$a" --build-only -- "$@" 2>"$err"); then
+      rm -f "$err"
+      printf '%s' "$xdr"
+      return 0
+    fi
+    [ "$try" -lt 3 ] && sleep 5
+  done
+  note "build of $1 on $id failed: $(tail -1 "$err" | cut -c1-200)"
+  rm -f "$err"
+  return 1
+}
+
+# The stellar-cli simulation of a built transaction. Prints the transaction with
+# its resources, or the error text. A network fault gets up to two more tries,
+# 5 s apart.
+simulate_built() { # source address, transaction
+  local out err rc try
+  err=$(mktemp)
+  for try in 1 2 3; do
+    out=$(cli tx simulate --source-account "$1" "$2" 2>"$err") && rc=0 || rc=$?
+    [ "$rc" -ne 0 ] && transport_fault "$(cat "$err")" && [ "$try" -lt 3 ] && { sleep 5; continue; }
+    break
+  done
+  if [ "$rc" -eq 0 ]; then printf '%s' "$out"; else cat "$err"; fi
+  rm -f "$err"
+  return "$rc"
 }
 
 # Simulation. Sets SIM_OUT (the value) and SIM_RESULT ("ok" or the outcome).
@@ -210,9 +246,8 @@ auth_sim() { # id, source identity, function, args...
   local id=$1 src=$2 a xdr simx resp err
   shift 2
   a=$(addr "$src")
-  xdr=$(cli contract invoke --id "$id" --source "$a" --build-only -- "$@" 2>/dev/null) ||
-    die "cannot build $1 on $id"
-  if ! simx=$(cli tx simulate --source-account "$a" "$xdr" 2>&1); then
+  xdr=$(build_call "$id" "$a" "$@") || die "cannot build $1 on $id"
+  if ! simx=$(simulate_built "$a" "$xdr"); then
     AUTH_RESULT=$(outcome_of "$simx")
     return
   fi
@@ -229,7 +264,7 @@ measure() { # id, source identity, function, args...
   local id=$1 src=$2 a xdr resp data size
   shift 2
   a=$(addr "$src")
-  xdr=$(cli contract invoke --id "$id" --source "$a" --build-only -- "$@" 2>/dev/null) || die "cannot build $1 on $id"
+  xdr=$(build_call "$id" "$a" "$@") || die "cannot build $1 on $id"
   resp=$(curl -sS --connect-timeout 8 --retry 3 --retry-delay 2 -m 30 -X POST -H 'Content-Type: application/json' \
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"simulateTransaction\",\"params\":{\"transaction\":\"$xdr\"}}" "$RPC_URL")
   [ -z "$(jq -r '.result.error // empty' <<<"$resp")" ] || die "simulation of $1 failed: $(jq -r .result.error <<<"$resp" | head -1)"
