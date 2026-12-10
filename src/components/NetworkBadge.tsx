@@ -2,7 +2,10 @@ import { getNetworkConfig } from "@/config/networkConfig";
 import { networkBadgeText } from "@/content/customerText";
 
 export function NetworkBadge() {
-  const text = networkBadgeText[getNetworkConfig().network];
+  const { network } = getNetworkConfig();
+  // Only the test site shows the tag.
+  if (network === "mainnet") return null;
+  const text = networkBadgeText[network];
   return (
     <span
       title={text.hover}
