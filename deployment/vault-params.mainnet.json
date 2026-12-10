@@ -1,5 +1,6 @@
 {
   "_about": "Mainnet product vault. Real Reflector feed, one Aquarius adapter on the concentrated XLM/USDC pool. No secret in this file. Each value of vault.config, vault.deposit_cap and seed_deposit is a PARAM: risk parameter, set per deployment.",
+  "_after_deployment": "This file holds the values of the deployment. On 2026-12-10 the admin added the Soroswap adapter CC7YTLHVVOETFVDB63FMK5W6BRU3BALPCZRKRCUTLE26GI5KFZOF3JP4 to allowed_routers with set_config (transaction 496aabde3b1b0080155d51e66502fede47976e76c75c697f942f9e1a6aafe628). No other config value changed.",
   "network": "mainnet",
   "network_passphrase": "Public Global Stellar Network ; September 2015",
   "rpc_url": "https://mainnet.sorobanrpc.com",
