@@ -260,6 +260,16 @@ export function fetchReferralSummary(address: string): Promise<IndexerAnswer<Ref
   return indexerJson(`${base()}/users/${address}/referrals`);
 }
 
+/**
+ * The part of a performance fee that goes to the inviter, in basis points, for a visitor with no
+ * wallet. The public referral log of the vault states it. Null when the service gives no rate.
+ */
+export async function fetchReferrerShareBps(contractId: string): Promise<number | null> {
+  const log = await indexerJson<{ referrerShareBps?: unknown }>(`${base()}/vaults/${contractId}/referral-log?limit=1`);
+  const bps = log.ok ? log.data?.referrerShareBps : null;
+  return typeof bps === "number" && Number.isInteger(bps) && bps > 0 && bps <= 10_000 ? bps : null;
+}
+
 /** The text that the wallet signs to confirm an invitation. */
 export function fetchReferralMessage(
   vault: string,

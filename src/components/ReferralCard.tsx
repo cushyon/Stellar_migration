@@ -1,12 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ExternalLink, Gift } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ExpandableLine } from "@/components/ExpandableLine";
-import { DetailRow } from "@/components/TxPreviewPanel";
 import { explorerTxUrl, getNetworkConfig } from "@/config/networkConfig";
-import { readText, referralText } from "@/content/customerText";
+import { readText, referralText, transferFormText } from "@/content/customerText";
 import { formatQty, shortAddress } from "@/lib/format";
 import {
   referralMessageMatches,
@@ -21,6 +20,7 @@ import {
   fetchReferralCode,
   fetchReferralMessage,
   fetchReferralSummary,
+  fetchReferrerShareBps,
   postReferralClaim,
   postReferralLink,
   type IndexerAnswer,
@@ -28,6 +28,16 @@ import {
 } from "@/services/indexer";
 
 const ZERO = BigInt(0);
+
+/** A rate in basis points as a percent, e.g. 2000 gives "20" and 1250 gives "12.5". */
+const pctText = (bps: number) => String(bps / 100);
+
+/** A share amount: two decimals, or two significant digits for an amount under 0.01. */
+function sharesText(raw: string, decimals: number): string {
+  const amount = Number(raw) / 10 ** decimals;
+  if (amount > 0 && amount < 0.01) return amount.toLocaleString("en-US", { maximumSignificantDigits: 2 });
+  return formatQty(amount);
+}
 
 /** The invite link of the wallet: read, to create with a signature, or not available. */
 export type LinkState =
@@ -54,6 +64,7 @@ export interface ReferralCardFacts {
   sharePct: string;
   referredBy: { code: string; linked: boolean } | null;
   invited: number;
+  /** Share amounts with no unit. */
   waiting: string;
   paid: string;
   rows: RewardRow[];
@@ -119,6 +130,18 @@ export function ReferralCard({
   const [link, setLink] = useState<LinkState>({ kind: "loading" });
   const [copied, setCopied] = useState(false);
   const [claim, setClaim] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
+  // The rate of the headline, also for a visitor with no wallet.
+  const [publicShareBps, setPublicShareBps] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void fetchReferrerShareBps(contractId).then((bps) => {
+      if (active) setPublicShareBps(bps);
+    });
+    return () => {
+      active = false;
+    };
+  }, [contractId]);
 
   const linkOf = useCallback(
     (code: string) => `${typeof window === "undefined" ? "" : window.location.origin}/vaults/${vaultId}?ref=${code}`,
@@ -199,12 +222,24 @@ export function ReferralCard({
     await load();
   };
 
-  if (!address) return <ReferralCardView connected={false} />;
+  const connectWallet = async () => {
+    try {
+      const { StellarWalletsKit } = await import("@creit-tech/stellar-wallets-kit");
+      await StellarWalletsKit.authModal();
+    } catch {
+      // the visitor closed the list of wallets
+    }
+  };
+
+  const sharePct = publicShareBps != null ? pctText(publicShareBps) : null;
+  if (!address) {
+    return <ReferralCardView connected={false} sharePct={sharePct} onConnect={() => void connectWallet()} />;
+  }
 
   const answered = summary?.ok ? summary.data : null;
-  const toShares = (raw: string) => referralText.shares(formatQty(Number(raw) / 10 ** shareDecimals));
+  const toShares = (raw: string) => sharesText(raw, shareDecimals);
   const facts: ReferralCardFacts | null = answered && {
-    sharePct: (answered.referrerShareBps / 100).toFixed(0),
+    sharePct: pctText(answered.referrerShareBps),
     referredBy: answered.referredBy
       ? { code: answered.referredBy.code, linked: answered.referredBy.depositTx != null }
       : null,
@@ -214,7 +249,7 @@ export function ReferralCard({
     rows: answered.rewards.rows.slice(0, 6).map((row) => ({
       id: row.id,
       invitee: shortAddress(row.referee),
-      reward: toShares(row.shares),
+      reward: referralText.shares(toShares(row.shares)),
       status: rewardStatus(row.status),
       payoutUrl: row.status === "paid" && row.payoutTx ? explorerTxUrl(row.payoutTx) : null,
     })),
@@ -232,6 +267,7 @@ export function ReferralCard({
   return (
     <ReferralCardView
       connected
+      sharePct={sharePct}
       serviceDown={summary != null && !summary.ok}
       loading={summary == null}
       facts={facts}
@@ -245,164 +281,232 @@ export function ReferralCard({
   );
 }
 
-const pill =
-  "shrink-0 rounded-full bg-[#2a3142] px-3 py-1 text-xs text-gray-200 transition-colors hover:bg-[#343c52] disabled:opacity-50";
+const cta =
+  "h-10 shrink-0 rounded-full px-5 text-white bg-[linear-gradient(90deg,#091BCD_0%,#123FFC_35%,#0B3FE8_64%,#4571F4_100%)] disabled:opacity-50";
+// For the second action, when the card already has its main button.
+const quiet =
+  "h-10 shrink-0 rounded-full bg-[#343c52] px-5 text-gray-100 hover:bg-[#3d4661] disabled:opacity-50";
+
+/** One figure of the wallet: a label, then its value. The values of a row start on one line. */
+function Figure({ label, value, unit }: { label: string; value: string; unit?: string }) {
+  return (
+    <div className="row-span-2 grid grid-rows-subgrid gap-y-1.5 rounded-2xl border border-[#2a3142] px-3 py-3 sm:px-4">
+      <dt className="text-xs leading-4 text-gray-400">{label}</dt>
+      <dd className="flex flex-wrap items-baseline gap-x-1.5 self-start text-xl font-semibold tabular-nums text-gray-50">
+        {value}
+        {unit && <span className="text-xs font-normal text-gray-500">{unit}</span>}
+      </dd>
+    </div>
+  );
+}
+
+/** One action: what it gives, then its button. The button goes under the text in a narrow card. */
+function ActionRow({
+  title,
+  note,
+  error,
+  children,
+}: {
+  title: string;
+  note?: string;
+  error?: string | null;
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-2xl bg-[#2a3142]/50 px-4 py-4">
+      <div className="min-w-[12rem] flex-1">
+        <p className="text-sm font-medium leading-6 text-gray-100">{title}</p>
+        {note && <p className="mt-0.5 text-xs leading-5 text-gray-400">{note}</p>}
+        {error && <p className="mt-1 text-xs leading-5 text-red-400">{error}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
 
 /** The look of the card, from facts only. */
 export function ReferralCardView({
   connected,
+  sharePct = null,
   serviceDown = false,
   loading = false,
   facts = null,
   link = { kind: "loading" },
   pending = null,
   copied = false,
+  onConnect,
   onCopy,
   onCreate,
   onConfirm,
 }: {
   connected: boolean;
+  /** The rate of the headline. Null: the service gave no rate, so the headline names no figure. */
+  sharePct?: string | null;
   serviceDown?: boolean;
   loading?: boolean;
   facts?: ReferralCardFacts | null;
   link?: LinkState;
   pending?: PendingInvite | null;
   copied?: boolean;
+  onConnect?: () => void;
   onCopy?: () => void;
   onCreate?: () => void;
   onConfirm?: () => void;
 }) {
   const [howOpen, setHowOpen] = useState(false);
+  const pct = facts?.sharePct ?? sharePct;
 
   return (
-    <section className="rounded-[20px] bg-neutral-900 p-5">
-      <h3 className="text-lg font-semibold">{referralText.title}</h3>
-
-      {!connected ? (
-        <p className="mt-2 text-sm text-gray-400">{referralText.connect}</p>
-      ) : serviceDown ? (
-        <p className="mt-2 text-sm leading-6 text-gray-400">{referralText.serviceDown}</p>
-      ) : loading ? (
-        <p className="mt-2 text-sm text-gray-400">{readText.loading}</p>
-      ) : (
-        <>
-          {/* A code from the link, not yet confirmed by a signature. */}
-          {pending && (
-            <div className="mt-3 flex flex-col gap-2 rounded-2xl border border-[#2a3142] bg-[#2a3142]/40 px-4 py-3">
-              <p className="text-sm leading-6 text-gray-200">
-                {pending.kind === "confirm" ? referralText.arrivedBefore : referralText.holderBefore}{" "}
-                <span className="font-semibold text-gray-100">{pending.code}</span>
-                {pending.kind === "confirm" ? referralText.arrivedAfter : referralText.holderAfter}
-              </p>
-              {pending.kind === "confirm" && (
-                <>
-                  <p className="text-xs leading-5 text-gray-400">{referralText.signatureNote}</p>
-                  <Button
-                    onClick={onConfirm}
-                    disabled={pending.busy}
-                    className="mt-1 w-full rounded-full text-white bg-[linear-gradient(90deg,#091BCD_0%,#123FFC_35%,#0B3FE8_64%,#4571F4_100%)] disabled:opacity-50"
-                  >
-                    {pending.busy ? referralText.waitingForWallet : referralText.confirm}
-                  </Button>
-                  {pending.error && <p className="text-xs leading-5 text-red-400">{pending.error}</p>}
-                </>
-              )}
-            </div>
-          )}
-
-          {facts?.referredBy && (
-            <p className="mt-3 text-sm text-gray-400">
-              {referralText.invitedBefore} <span className="text-gray-200">{facts.referredBy.code}</span>
-              {facts.referredBy.linked ? referralText.invitedLinked : referralText.invitedEnd}
+    <section className="rounded-[20px] bg-neutral-900">
+      <div className="p-5 lg:p-7">
+        {/* A code from the link, not yet confirmed by a signature. */}
+        {pending && (
+          <div
+            className={`mb-6 flex flex-col gap-2 rounded-2xl border px-4 py-4 ${
+              pending.kind === "confirm" ? "border-[#7CBBFF]/40 bg-[#123FFC]/10" : "border-[#2a3142] bg-[#2a3142]/40"
+            }`}
+          >
+            <p className="text-sm leading-6 text-gray-200">
+              {pending.kind === "confirm" ? referralText.arrivedBefore : referralText.holderBefore}{" "}
+              <span className="font-semibold text-gray-100">{pending.code}</span>
+              {pending.kind === "confirm" ? referralText.arrivedAfter : referralText.holderAfter}
             </p>
-          )}
-
-          {/* The invite link of the wallet. */}
-          <div className="mt-4 flex flex-col gap-2">
-            <span className="text-xs text-gray-400">{referralText.linkLabel}</span>
-            {link.kind === "ready" && (
-              <div className="flex items-center gap-2 rounded-xl bg-[#2a3142] py-1.5 pl-3 pr-1.5">
-                <code className="min-w-0 grow truncate text-xs text-gray-300" title={link.link}>
-                  {link.link}
-                </code>
-                <button onClick={onCopy} className={`${pill} bg-[#343c52]`}>
-                  {copied ? referralText.copied : referralText.copy}
-                </button>
-              </div>
-            )}
-            {link.kind === "loading" && <p className="text-sm text-gray-400">{readText.loading}</p>}
-            {link.kind === "unavailable" && (
-              <p className="text-sm leading-6 text-gray-400">{referralText.linkUnavailable}</p>
-            )}
-            {link.kind === "create" && (
-              <div className="flex flex-col gap-2 rounded-2xl border border-[#2a3142] bg-[#2a3142]/40 px-4 py-3">
-                <p className="text-xs leading-5 text-gray-400">{referralText.createText}</p>
-                <button onClick={onCreate} disabled={link.busy} className={`${pill} self-start py-1.5`}>
-                  {link.busy ? referralText.waitingForWallet : referralText.createButton}
-                </button>
-                {link.error && <p className="text-xs leading-5 text-red-400">{link.error}</p>}
-              </div>
+            {pending.kind === "confirm" && (
+              <>
+                <p className="text-xs leading-5 text-gray-400">{referralText.signatureNote}</p>
+                <Button onClick={onConfirm} disabled={pending.busy} className={`${cta} mt-1 w-full sm:w-auto sm:self-start`}>
+                  {pending.busy ? referralText.waitingForWallet : referralText.confirm}
+                </Button>
+                {pending.error && <p className="text-xs leading-5 text-red-400">{pending.error}</p>}
+              </>
             )}
           </div>
+        )}
 
-          {facts && (
+        <h3 className="text-balance text-[26px] font-semibold leading-[1.15] tracking-[-0.01em] text-gray-50 lg:text-[30px]">
+          {referralText.title}{" "}
+          {pct ? (
             <>
-              <dl className="mt-4 flex flex-col gap-2 text-xs">
-                <DetailRow label={referralText.invited} value={String(facts.invited)} />
-                <DetailRow label={referralText.rewardsWaiting} value={facts.waiting} />
-                <DetailRow label={referralText.rewardsPaid} value={facts.paid} />
-              </dl>
+              {referralText.earnBefore} <span className="text-[#7CBBFF]">{pct}%</span> {referralText.earnAfter}
+            </>
+          ) : (
+            referralText.earnNoRate
+          )}
+        </h3>
+        <p className="mt-3 max-w-[58ch] text-pretty text-sm leading-6 text-gray-400">{referralText.heroSub}</p>
 
-              {facts.rows.length > 0 && (
-                <div className="mt-4">
-                  <p className="text-xs text-gray-400">{referralText.rewardsTitle}</p>
-                  <ul className="mt-1 flex flex-col divide-y divide-[#2a3142]">
-                    {facts.rows.map((row) => (
-                      <li key={row.id} className="flex items-center justify-between gap-3 py-2 text-xs">
-                        <span className="min-w-0">
-                          <span className="block truncate text-gray-200">{row.reward}</span>
-                          <span className="block text-gray-500">{row.invitee}</span>
-                        </span>
-                        <span className="flex shrink-0 items-center gap-1 text-right">
-                          <span className={row.status === "paid" ? "text-green-400" : "text-gray-400"}>
-                            {row.status === "paid"
-                              ? referralText.statusPaid
-                              : row.status === "pending"
-                                ? referralText.statusPending
-                                : readText.notAvailable}
-                          </span>
-                          {row.payoutUrl && (
-                            <a
-                              href={row.payoutUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              aria-label={referralText.viewPayout}
-                              title={referralText.viewPayout}
-                              className="rounded-full p-1.5 text-gray-400 transition-colors hover:bg-[#2a3142] hover:text-gray-100"
-                            >
-                              <ExternalLink size={14} aria-hidden />
-                            </a>
-                          )}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+        <div className="mt-6">
+          {!connected ? (
+            <ActionRow title={referralText.connect}>
+              <Button onClick={onConnect} className={cta}>
+                {transferFormText.connect}
+              </Button>
+            </ActionRow>
+          ) : serviceDown ? (
+            <p className="text-sm leading-6 text-gray-400">{referralText.serviceDown}</p>
+          ) : loading ? (
+            <p className="text-sm text-gray-400">{readText.loading}</p>
+          ) : (
+            <>
+              {/* The invite link of the wallet. */}
+              {link.kind === "ready" && (
+                <div>
+                  <p className="text-xs text-gray-400">{referralText.linkLabel}</p>
+                  <div className="mt-2 flex items-center gap-2 rounded-full bg-[#2a3142] py-1.5 pl-5 pr-1.5">
+                    <code className="min-w-0 grow truncate font-sans text-sm text-gray-100" title={link.link}>
+                      {link.link}
+                    </code>
+                    <Button onClick={onCopy} className={`${cta} min-w-[5.5rem]`}>
+                      {copied ? referralText.copied : referralText.copy}
+                    </Button>
+                  </div>
                 </div>
               )}
+              {link.kind === "loading" && <p className="text-sm text-gray-400">{readText.loading}</p>}
+              {link.kind === "unavailable" && (
+                <p className="text-sm leading-6 text-gray-400">{referralText.linkUnavailable}</p>
+              )}
+              {link.kind === "create" && (
+                <ActionRow title={referralText.createTitle} note={referralText.createText} error={link.error}>
+                  <Button onClick={onCreate} disabled={link.busy} className={pending?.kind === "confirm" ? quiet : cta}>
+                    {link.busy ? referralText.waitingForWallet : referralText.createButton}
+                  </Button>
+                </ActionRow>
+              )}
 
-              <div className="mt-3 border-t border-[#2a3142]">
-                <ExpandableLine
-                  icon={Gift}
-                  title={referralText.howItWorks}
-                  open={howOpen}
-                  onToggle={() => setHowOpen(!howOpen)}
-                >
-                  {`${referralText.shareLine(facts.sharePct)} ${referralText.payoutLine}`}
-                </ExpandableLine>
-              </div>
+              {facts && (
+                <>
+                  {/* A wallet with no link yet has invited nobody. */}
+                  {link.kind !== "create" && (
+                    <dl className="mt-4 grid grid-cols-3 gap-2">
+                      <Figure label={referralText.invited} value={String(facts.invited)} />
+                      <Figure label={referralText.rewardsWaiting} value={facts.waiting} unit={referralText.sharesUnit} />
+                      <Figure label={referralText.rewardsPaid} value={facts.paid} unit={referralText.sharesUnit} />
+                    </dl>
+                  )}
+
+                  {facts.referredBy && (
+                    <p className="mt-4 text-xs leading-5 text-gray-400">
+                      {referralText.invitedBefore} <span className="text-gray-200">{facts.referredBy.code}</span>
+                      {facts.referredBy.linked ? referralText.invitedLinked : referralText.invitedEnd}
+                    </p>
+                  )}
+
+                  {facts.rows.length > 0 && (
+                    <div className="mt-5">
+                      <p className="text-xs text-gray-400">{referralText.rewardsTitle}</p>
+                      <ul className="mt-1 flex flex-col divide-y divide-[#2a3142]">
+                        {facts.rows.map((row) => (
+                          <li key={row.id} className="flex items-center justify-between gap-3 py-2.5 text-sm">
+                            <span className="min-w-0">
+                              <span className="block truncate tabular-nums text-gray-100">{row.reward}</span>
+                              <span className="block text-xs text-gray-500">{row.invitee}</span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-1 text-right text-xs">
+                              <span className={row.status === "paid" ? "text-green-400" : "text-gray-400"}>
+                                {row.status === "paid"
+                                  ? referralText.statusPaid
+                                  : row.status === "pending"
+                                    ? referralText.statusPending
+                                    : readText.notAvailable}
+                              </span>
+                              {row.payoutUrl && (
+                                <a
+                                  href={row.payoutUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label={referralText.viewPayout}
+                                  title={referralText.viewPayout}
+                                  className="rounded-full p-1.5 text-gray-400 transition-colors hover:bg-[#2a3142] hover:text-gray-100"
+                                >
+                                  <ExternalLink size={14} aria-hidden />
+                                </a>
+                              )}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
             </>
           )}
-        </>
+        </div>
+      </div>
+
+      {/* The reward rules open on a click. They name the rate, so they show only with a rate. */}
+      {pct && (
+        <div className="border-t border-[#2a3142] px-5 py-1 lg:px-7">
+          <ExpandableLine
+            icon={Gift}
+            title={referralText.howItWorks}
+            open={howOpen}
+            onToggle={() => setHowOpen(!howOpen)}
+          >
+            {`${referralText.friendLine} ${referralText.shareLine(pct)} ${referralText.payoutLine}`}
+          </ExpandableLine>
+        </div>
       )}
     </section>
   );
