@@ -64,6 +64,7 @@ import { TxPreviewPanel, type PayoutAsset, type TxProgress } from "@/components/
 import { TrustlineStep } from "@/components/TrustlineStep";
 import { ExitInKindOffer, payoutWords } from "@/components/ExitInKindOffer";
 import { useExitInKindOffer } from "@/hooks/useExitInKindOffer";
+import { notAppliedText, retryNoteText } from "@/lib/contractErrorTable";
 import { exitOptions, isStopped } from "@/lib/vaultExitOptions";
 import { vaultUiState, type VaultUiState } from "@/lib/vaultUiState";
 import { VaultStateBanner } from "@/components/VaultStateBanner";
@@ -793,7 +794,7 @@ function DepositWithdrawForm({
       // No contract error in the result: a new simulation tells a changed state from a refusal.
       try {
         const fresh = await buildVaultCall(action, request);
-        setFlow({ step: "preview", call: fresh, request, title, note: txStatusText.staleState });
+        setFlow({ step: "preview", call: fresh, request, title, note: retryNoteText(outcome.error) });
         refreshVaultOnchainState();
       } catch (e) {
         const refused = e instanceof VaultCallError && e.kind === "refused";
@@ -801,7 +802,7 @@ function DepositWithdrawForm({
           tone: "error",
           message: refused
             ? `${messageOf(e)} ${contractErrorText.feeCharged}`
-            : contractErrorText.unknownInLedger(null),
+            : notAppliedText(outcome.error),
           hash,
         });
       }

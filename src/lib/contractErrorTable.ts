@@ -4,8 +4,9 @@ import {
   keeperErrorText,
   keeperRunText,
   submissionErrorText,
+  txStatusText,
 } from "@/content/customerText";
-import type { RaisedError } from "@/lib/contractErrorOrigin";
+import { isOutsideFootprint, type RaisedError } from "@/lib/contractErrorOrigin";
 import { shortAddress } from "@/lib/format";
 
 /** The contract that raised an error. The vault and the asset contract share the codes 10 to 15. */
@@ -240,6 +241,18 @@ export function vaultCallErrorText(
   return stage === "ledger"
     ? contractErrorText.unknownInLedger(reason)
     : contractErrorText.unknownBeforeSigning(reason);
+}
+
+// A vault call in a ledger with no contract error. The first text shows over a new preview,
+// the second when no new preview could be prepared.
+export function retryNoteText(error: RaisedError | null): string {
+  return isOutsideFootprint(error) ? txStatusText.priceDataChanged : txStatusText.staleState;
+}
+
+export function notAppliedText(error: RaisedError | null): string {
+  return isOutsideFootprint(error)
+    ? txStatusText.priceDataChangedStartAgain
+    : contractErrorText.unknownInLedger(null);
 }
 
 /**

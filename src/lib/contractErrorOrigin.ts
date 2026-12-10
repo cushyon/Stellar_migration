@@ -73,6 +73,12 @@ export function raisedError(failure: {
   return { ...stated, contractId: raiser(errors, stated.code) };
 }
 
+// The host raises Error(Storage, ExceededLimit) only when a call reads data that its simulation
+// did not list. The usual cause: the state changed after the simulation, e.g. a new oracle price.
+export function isOutsideFootprint(error: RaisedError | null): boolean {
+  return error?.kind === "host" && error.type === "Storage" && error.code === "ExceededLimit";
+}
+
 /** True when the contract has no function with the name of the call. */
 export function isMissingFunction(error: RaisedError | null): boolean {
   return error?.kind === "host" && error.type === "WasmVm" && error.code === "MissingValue";

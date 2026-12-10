@@ -11,7 +11,8 @@ import {
   type Transaction,
 } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
-import { submissionErrorText, walletText } from "@/content/customerText";
+import { contractErrorText, submissionErrorText, txStatusText, walletText } from "@/content/customerText";
+import { notAppliedText, retryNoteText } from "@/lib/contractErrorTable";
 import {
   operationCodes,
   sendVaultCall,
@@ -189,6 +190,46 @@ describe("sendVaultCall", () => {
       kind: "failed",
       error: { kind: "contract", contractId: fixtures.nativeAsset, code: 10 },
     });
+  });
+});
+
+describe("a vault call that read data outside of its footprint", () => {
+  const recorded = JSON.parse(
+    readFileSync(new URL("./vaultTxSend.fixtures.json", import.meta.url), "utf8")
+  ) as { transactions: Record<string, rpc.Api.RawGetTransactionResponse> };
+
+  // The SDK parses the raw answer, as it does for the page.
+  function rpcWith(raw: rpc.Api.RawGetTransactionResponse): SendRpc {
+    const real = new rpc.Server("https://rpc.invalid");
+    (real as unknown as { _getTransaction: () => Promise<unknown> })._getTransaction = async () => raw;
+    return {
+      sendTransaction: async () => ({ status: "PENDING" }),
+      getTransaction: (hash: string) => real.getTransaction(hash),
+    } as unknown as SendRpc;
+  }
+
+  for (const name of ["depositNewPriceRound", "startEpochFeeRecipientBalance"]) {
+    it(`gives the text about changed price data (${name})`, async () => {
+      const { outcome } = await run(rpcWith(recorded.transactions[name]));
+      if (outcome.kind !== "failed") throw new Error(`${name} did not fail`);
+      expect(outcome.error).toEqual({ kind: "host", type: "Storage", code: "ExceededLimit" });
+      expect(retryNoteText(outcome.error)).toBe(txStatusText.priceDataChanged);
+      expect(notAppliedText(outcome.error)).toBe(txStatusText.priceDataChangedStartAgain);
+    });
+  }
+
+  it("keeps the other texts for a failure with another host error or with no error", () => {
+    const budget = { kind: "host", type: "Budget", code: "ExceededLimit" } as const;
+    expect(retryNoteText(budget)).toBe(txStatusText.staleState);
+    expect(retryNoteText(null)).toBe(txStatusText.staleState);
+    expect(notAppliedText(null)).toBe(contractErrorText.unknownInLedger(null));
+  });
+
+  it("has customer texts with no em dash, no jargon and no promise", () => {
+    for (const text of [txStatusText.priceDataChanged, txStatusText.priceDataChangedStartAgain]) {
+      expect(text).not.toContain(String.fromCharCode(8212));
+      expect(text).not.toMatch(/onchain|footprint|simulat|ledger|will (go|pass|work)/i);
+    }
   });
 });
 
