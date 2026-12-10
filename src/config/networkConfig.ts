@@ -76,7 +76,29 @@ export const NETWORK_ENTRIES: Record<StellarNetwork, NetworkEntry> = {
     networkPassphrase: "Public Global Stellar Network ; September 2015",
     explorerTxUrl: "https://stellar.expert/explorer/public/tx",
     explorerContractUrl: "https://stellar.expert/explorer/public/contract",
-    vaults: [],
+    vaults: [
+      {
+        ...vaultText.cushion,
+        // The home page and /vaults open /vaults/cushion.
+        vaultId: "cushion",
+        // Empty until the mainnet vault is deployed. A mainnet build stops while it is empty.
+        contractId: "",
+        // The page reads the safe asset of the vault onchain. These two show until that read answers.
+        safeSymbol: "USDC",
+        safeIcon: "/icons/usdc.svg",
+        asset: {
+          symbol: "XLM",
+          decimals: 7,
+          icon: "/icons/xlm.svg",
+        },
+        // PARAM: share decimals, set per deployment: 7 + decimals_offset of the vault.
+        // The page compares it with decimals() of the vault and shows the config error screen on a difference.
+        shareDecimals: 10,
+        // PARAM: fee allowance, set per deployment. The mainnet inclusion fee was
+        // 200 stroops (p99) on 2026-12-10.
+        feeAllowanceStroops: 10_000_000,
+      },
+    ],
   },
 };
 

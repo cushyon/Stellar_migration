@@ -409,6 +409,18 @@ describe("the safe asset and the exit in kind", () => {
     expect(classicAssetOf("native", XLM, PASSPHRASE)).toBeNull();
   });
 
+  it("finds Circle USDC on mainnet, and not with the testnet passphrase", () => {
+    // Read on mainnet on 2026-12-10: the name of this contract is "USDC:<issuer>".
+    const MAINNET = "Public Global Stellar Network ; September 2015";
+    const MAINNET_ISSUER = "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN";
+    const MAINNET_USDC = "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75";
+    expect(classicAssetOf(`USDC:${MAINNET_ISSUER}`, MAINNET_USDC, MAINNET)).toEqual({
+      code: "USDC",
+      issuer: MAINNET_ISSUER,
+    });
+    expect(classicAssetOf(`USDC:${MAINNET_ISSUER}`, MAINNET_USDC, PASSPHRASE)).toBeNull();
+  });
+
   it("reads the symbol, the decimals and the classic form of the safe asset", async () => {
     const { simulate } = fakeRpc({
       [`${CLASSIC_USDC}.name`]: value(nativeToScVal(`USDC:${ISSUER}`)),

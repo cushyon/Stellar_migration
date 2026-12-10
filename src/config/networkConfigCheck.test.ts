@@ -1,11 +1,18 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
-import { checkNetworkConfig, isContractId, rpcPassphraseProblem } from "./networkConfigCheck";
+import {
+  checkNetworkConfig,
+  isContractId,
+  isStandInContractId,
+  rpcPassphraseProblem,
+} from "./networkConfigCheck";
 
 const VAULT = "CAT5JPUQQAM6QBAHVTJX642S5UN3DFS5BGF3INQCNIU4OBEW4Y33FRTP";
+// A valid id made in the test. It is not a deployed contract.
+const OTHER_VAULT = StrKey.encodeContract(Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1)));
 const entries = {
   testnet: { vaults: [{ vaultId: "cushion", contractId: VAULT }] },
-  mainnet: { vaults: [{ vaultId: "cushion", contractId: VAULT }] },
+  mainnet: { vaults: [{ vaultId: "cushion", contractId: OTHER_VAULT }] },
 };
 const testnet = {
   network: "testnet",
@@ -81,6 +88,52 @@ describe("checkNetworkConfig", () => {
       'The testnet entry has two vaults with the id "cushion".',
       `Vault "cushion" on testnet: "${wrong}" is not a contract id.`,
     ]);
+  });
+});
+
+describe("checkNetworkConfig with a mainnet vault id that is not ready", () => {
+  const withMainnetId = (contractId: string) => ({
+    ...entries,
+    mainnet: { vaults: [{ vaultId: "cushion", contractId }] },
+  });
+
+  it("stops while the mainnet vault has no contract id", () => {
+    for (const empty of ["", "  "]) {
+      expect(checkNetworkConfig(mainnet, withMainnetId(empty))).toEqual([
+        'Vault "cushion" on mainnet has no contract id. Set its contractId in src/config/networkConfig.ts to the id of the deployed vault.',
+      ]);
+    }
+  });
+
+  it("stops on a stand-in id", () => {
+    const zeros = StrKey.encodeContract(Buffer.alloc(32));
+    const ones = StrKey.encodeContract(Buffer.alloc(32, 0xff));
+    for (const standIn of [zeros, ones]) {
+      expect(checkNetworkConfig(mainnet, withMainnetId(standIn))).toEqual([
+        `Vault "cushion" on mainnet: "${standIn}" is a stand-in, not the id of a deployed vault.`,
+      ]);
+    }
+  });
+
+  it("stops on the id of a testnet vault", () => {
+    expect(checkNetworkConfig(mainnet, withMainnetId(VAULT))).toEqual([
+      `Vault "cushion" on mainnet: "${VAULT}" is the contract id of a testnet vault.`,
+    ]);
+  });
+
+  it("does not let an empty mainnet id stop a testnet build", () => {
+    expect(checkNetworkConfig(testnet, withMainnetId(""))).toEqual([]);
+  });
+});
+
+describe("isStandInContractId", () => {
+  it("is true only for a valid id with one byte value in its hash", () => {
+    expect(isStandInContractId(StrKey.encodeContract(Buffer.alloc(32)))).toBe(true);
+    expect(isStandInContractId(StrKey.encodeContract(Buffer.alloc(32, 7)))).toBe(true);
+    expect(isStandInContractId(VAULT)).toBe(false);
+    expect(isStandInContractId(OTHER_VAULT)).toBe(false);
+    expect(isStandInContractId("")).toBe(false);
+    expect(isStandInContractId(`C${"A".repeat(55)}`)).toBe(false);
   });
 });
 

@@ -43,7 +43,18 @@ const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /** True for a Soroban contract id: version byte, 32-byte hash and CRC16 checksum in base32. */
 export function isContractId(value: string): boolean {
-  if (!/^C[A-Z2-7]{55}$/.test(value)) return false;
+  return contractHash(value) !== null;
+}
+
+/** True for a valid id whose 32 hash bytes are all the same, as "CAAA...", a stand-in and not a deployed contract. */
+export function isStandInContractId(value: string): boolean {
+  const hash = contractHash(value);
+  return hash !== null && hash.every((byte) => byte === hash[0]);
+}
+
+/** The 32 hash bytes of a valid contract id, or null. */
+function contractHash(value: string): number[] | null {
+  if (!/^C[A-Z2-7]{55}$/.test(value)) return null;
   const bytes: number[] = [];
   let acc = 0;
   let bits = 0;
@@ -56,7 +67,7 @@ export function isContractId(value: string): boolean {
       acc &= (1 << bits) - 1;
     }
   }
-  if (bytes[0] !== 2 << 3) return false;
+  if (bytes[0] !== 2 << 3) return null;
   let crc = 0;
   for (const byte of bytes.slice(0, 33)) {
     crc ^= byte << 8;
@@ -64,7 +75,7 @@ export function isContractId(value: string): boolean {
       crc = (crc & 0x8000 ? (crc << 1) ^ 0x1021 : crc << 1) & 0xffff;
     }
   }
-  return bytes[33] === (crc & 0xff) && bytes[34] === crc >> 8;
+  return bytes[33] === (crc & 0xff) && bytes[34] === crc >> 8 ? bytes.slice(1, 33) : null;
 }
 
 function urlProblems(
@@ -113,16 +124,25 @@ export function checkNetworkConfig(
 
   const { vaults } = entries[network];
   if (vaults.length === 0) problems.push(`The ${network} entry has no vault.`);
+  const otherNetwork = network === "mainnet" ? "testnet" : "mainnet";
+  const otherIds = new Set(entries[otherNetwork].vaults.map((v) => v.contractId));
   const seen = new Set<string>();
   for (const vault of vaults) {
     if (seen.has(vault.vaultId)) {
       problems.push(`The ${network} entry has two vaults with the id "${vault.vaultId}".`);
     }
     seen.add(vault.vaultId);
-    if (!isContractId(vault.contractId)) {
+    const where = `Vault "${vault.vaultId}" on ${network}`;
+    if (vault.contractId.trim() === "") {
       problems.push(
-        `Vault "${vault.vaultId}" on ${network}: "${vault.contractId}" is not a contract id.`
+        `${where} has no contract id. Set its contractId in src/config/networkConfig.ts to the id of the deployed vault.`
       );
+    } else if (!isContractId(vault.contractId)) {
+      problems.push(`${where}: "${vault.contractId}" is not a contract id.`);
+    } else if (isStandInContractId(vault.contractId)) {
+      problems.push(`${where}: "${vault.contractId}" is a stand-in, not the id of a deployed vault.`);
+    } else if (otherIds.has(vault.contractId)) {
+      problems.push(`${where}: "${vault.contractId}" is the contract id of a ${otherNetwork} vault.`);
     }
   }
   return problems;
