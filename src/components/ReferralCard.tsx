@@ -53,7 +53,7 @@ export interface RewardRow {
 }
 
 /** One invited wallet. The link opens its first deposit; null while no deposit is linked. */
-export interface FriendRow {
+export interface RefereeRow {
   address: string;
   wallet: string;
   depositUrl: string | null;
@@ -64,7 +64,7 @@ export interface ReferralCardFacts {
   sharePct: string;
   referredBy: { code: string; linked: boolean } | null;
   invited: number;
-  friends: FriendRow[];
+  referees: RefereeRow[];
   /** Share amounts with no unit. */
   waiting: string;
   paid: string;
@@ -199,7 +199,7 @@ export function ReferralCard({
       ? { code: answered.referredBy.code, linked: answered.referredBy.depositTx != null }
       : null,
     invited: answered.referred.length,
-    friends: answered.referred.slice(0, 6).map((row) => ({
+    referees: answered.referred.slice(0, 6).map((row) => ({
       address: row.referee,
       wallet: shortAddress(row.referee),
       depositUrl: row.depositTx ? explorerTxUrl(row.depositTx) : null,
@@ -389,18 +389,18 @@ export function ReferralCardView({
                     </dl>
                   )}
 
-                  {facts.friends.length > 0 && (
+                  {facts.referees.length > 0 && (
                     <div className="mt-5">
-                      <p className="text-xs text-gray-400">{referralText.friendsTitle}</p>
+                      <p className="text-xs text-gray-400">{referralText.refereesTitle}</p>
                       <ul className="mt-1 flex flex-col divide-y divide-[#2a3142]">
-                        {facts.friends.map((row) => (
+                        {facts.referees.map((row) => (
                           <li key={row.address} className="flex items-center justify-between gap-3 py-2.5 text-sm">
                             <span className="truncate tabular-nums text-gray-100" title={row.address}>
                               {row.wallet}
                             </span>
                             <span className="flex shrink-0 items-center gap-1 text-right text-xs">
                               <span className={row.depositUrl ? "text-green-400" : "text-gray-400"}>
-                                {row.depositUrl ? referralText.friendDeposited : referralText.friendConfirmed}
+                                {row.depositUrl ? referralText.refereeDeposited : referralText.refereeConfirmed}
                               </span>
                               {row.depositUrl && (
                                 <a
@@ -480,7 +480,7 @@ export function ReferralCardView({
             open={howOpen}
             onToggle={() => setHowOpen(!howOpen)}
           >
-            {`${referralText.friendLine} ${referralText.shareLine(pct)} ${referralText.payoutLine}`}
+            {`${referralText.refereeLine} ${referralText.shareLine(pct)} ${referralText.payoutLine}`}
           </ExpandableLine>
         </div>
       )}

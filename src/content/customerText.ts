@@ -271,12 +271,12 @@ export const chartText = {
 
 export const referralText = {
   // The headline: title, earnBefore, the rate, earnAfter. With no rate from the service: title, earnNoRate.
-  title: "Invite friends.",
+  title: "Invite referees.",
   earnBefore: "Earn",
   earnAfter: "of the performance fees they pay.",
   earnNoRate: "Earn a share of the performance fees they pay.",
   heroSub:
-    "Your reward is paid in vault shares and comes out of Cushion's fee, so your friends pay nothing extra.",
+    "Your reward is paid in vault shares and comes out of Cushion's fee, so your referees pay nothing extra.",
   connect: "Connect your wallet to get your invite link.",
   // The reward rules open on a click (REF-3 with "may receive", and REF-24 with no schedule).
   howItWorks: "How invite rewards work",
@@ -284,9 +284,9 @@ export const referralText = {
     `When someone you invite pays a performance fee, you may receive ${sharePct}% of that fee in vault shares. Their own fees do not change.`,
   payoutLine:
     "The Cushion team checks each reward and then sends it, in vault shares. This step is manual, so a reward can stay pending for some time.",
-  // What the friend does, for the inviter. A wallet that already holds shares cannot accept.
-  friendLine:
-    "Your friend opens your link and makes a first deposit. Just before it, their wallet asks them to accept your invitation with a free signature.",
+  // What the referee does, for the referrer. A wallet that already holds shares cannot accept.
+  refereeLine:
+    "Your referee opens your link and makes a first deposit. Just before it, their wallet asks them to accept your invitation with a free signature.",
   // The code of the link, for a wallet with no shares. The check view of the first deposit asks for the signature.
   arrivedBefore: "You arrived with the invite code",
   arrivedAfter: ". It applies with your first deposit.",
@@ -304,11 +304,11 @@ export const referralText = {
   linkUnavailable: "Invite links are not available right now. Please come back later.",
   copy: "Copy",
   copied: "Copied",
-  invited: "Friends invited",
-  // The list of the invited wallets. A row exists when the friend accepted the invitation.
-  friendsTitle: "Your friends",
-  friendConfirmed: "Invitation confirmed",
-  friendDeposited: "Deposited",
+  invited: "Referees",
+  // The list of the invited wallets. A row exists when the referee accepted the invitation.
+  refereesTitle: "Your referees",
+  refereeConfirmed: "Invitation confirmed",
+  refereeDeposited: "Deposited",
   viewDeposit: "View deposit",
   rewardsWaiting: "Rewards waiting",
   rewardsPaid: "Rewards paid",
