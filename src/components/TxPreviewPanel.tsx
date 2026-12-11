@@ -2,10 +2,10 @@
 
 import type { ReactNode } from "react";
 import Image from "next/image";
-import { ArrowDown, Check, Loader2 } from "lucide-react";
+import { ArrowDown, Check, Gift, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { explorerTxUrl } from "@/config/networkConfig";
-import { networkNameText, readText, txPreviewText, txStatusText } from "@/content/customerText";
+import { inviteStepText, networkNameText, readText, txPreviewText, txStatusText } from "@/content/customerText";
 import { formatUnits } from "@/lib/format";
 import type { VaultCallPreview } from "@/services/vaultTxBuild";
 import type { SendPhase } from "@/services/vaultTxSend";
@@ -13,9 +13,11 @@ import type { SendPhase } from "@/services/vaultTxSend";
 // The network fee is always in XLM.
 const XLM_DECIMALS = 7;
 
-export type TxProgress = { phase: "signing" | SendPhase; hash: string | null };
+/** "invitation": the wallet signs the invitation of the link, before the deposit itself. */
+export type TxProgress = { phase: "invitation" | "signing" | SendPhase; hash: string | null };
 
 const PHASE_TEXT: Record<TxProgress["phase"], string> = {
+  invitation: inviteStepText.signing,
   signing: txStatusText.signing,
   sending: txStatusText.sending,
   confirming: txStatusText.confirming,
@@ -120,6 +122,16 @@ export interface PayoutAsset {
   decimals: number;
 }
 
+/**
+ * The invite code of the link in the check view of a first deposit. "accept": the wallet signs
+ * the invitation, then the deposit. "unknown": the app cannot check the code, so it does not
+ * apply. "refused": the invitation was not accepted, with the reason.
+ */
+export type InvitePreview =
+  | { kind: "accept"; code: string }
+  | { kind: "unknown"; code: string }
+  | { kind: "refused"; code: string; reason: string };
+
 /** What the transaction does, from its simulation. The wallet opens only after "Continue in wallet". */
 export function TxPreviewPanel({
   preview,
@@ -132,8 +144,10 @@ export function TxPreviewPanel({
   title,
   note,
   noteTone = "warning",
+  invite = null,
   progress,
   onContinue,
+  onSkipInvite,
   onBack,
 }: {
   preview: VaultCallPreview;
@@ -150,9 +164,13 @@ export function TxPreviewPanel({
   note: string | null;
   /** "info" for a note that reports a step that went through. */
   noteTone?: "warning" | "info";
+  /** The invite code of the link, for a first deposit only. */
+  invite?: InvitePreview | null;
   /** Null while the customer reads the preview. */
   progress: TxProgress | null;
   onContinue: () => void;
+  /** Sends the deposit with no invitation, after a refusal. */
+  onSkipInvite?: () => void;
   onBack: () => void;
 }) {
   const deposit = preview.action === "deposit";
@@ -240,10 +258,33 @@ export function TxPreviewPanel({
         <DetailRow label={txPreviewText.network} value={networkNameText[preview.network]} />
       </dl>
 
+      {invite && (
+        <div
+          className={`rounded-xl border px-3 py-2.5 text-xs leading-5 ${
+            invite.kind === "accept"
+              ? "border-[#7CBBFF]/40 bg-[#123FFC]/10 text-gray-300"
+              : "border-yellow-500/30 bg-yellow-500/10 text-yellow-200"
+          }`}
+        >
+          <p className="flex items-center gap-2 text-sm font-medium text-gray-100">
+            <Gift size={14} className="shrink-0 text-[#7CBBFF]" aria-hidden />
+            {inviteStepText.title(invite.code)}
+          </p>
+          <p className="mt-1">
+            {invite.kind === "accept"
+              ? inviteStepText.accept
+              : invite.kind === "unknown"
+                ? inviteStepText.unknown
+                : `${invite.reason} ${inviteStepText.refusedAfter}`}
+          </p>
+        </div>
+      )}
+
       <div className="grow" />
 
       {progress ? (
-        <TxStatusRow progress={progress} />      ) : (
+        <TxStatusRow progress={progress} />
+      ) : (
         <div className="flex flex-col gap-1">
           <Button
             onClick={onContinue}
@@ -251,6 +292,14 @@ export function TxPreviewPanel({
           >
             {txPreviewText.continue}
           </Button>
+          {invite?.kind === "refused" && onSkipInvite && (
+            <Button
+              onClick={onSkipInvite}
+              className="w-full rounded-full bg-[#343c52] text-gray-100 hover:bg-[#3d4661]"
+            >
+              {inviteStepText.skip}
+            </Button>
+          )}
           <button
             onClick={onBack}
             className="w-full rounded-full px-3 py-2 text-sm text-gray-400 transition-colors hover:text-gray-200"

@@ -284,18 +284,16 @@ export const referralText = {
     `When someone you invite pays a performance fee, you may receive ${sharePct}% of that fee in vault shares. Their own fees do not change.`,
   payoutLine:
     "The Cushion team checks each reward and then sends it, in vault shares. This step is manual, so a reward can stay pending for some time.",
-  // What the friend does, for the inviter. A wallet that already holds shares cannot confirm.
+  // What the friend does, for the inviter. A wallet that already holds shares cannot accept.
   friendLine:
-    "Your friend opens your link and confirms the invitation with a free signature, before a first deposit.",
+    "Your friend opens your link and makes a first deposit. Just before it, their wallet asks them to accept your invitation with a free signature.",
+  // The code of the link, for a wallet with no shares. The check view of the first deposit asks for the signature.
   arrivedBefore: "You arrived with the invite code",
   arrivedAfter:
-    ". Confirm it with a signature before your first deposit. A wallet can confirm one invitation only, and it cannot change it later.",
+    ". It applies with your first deposit: your wallet will ask you to accept the invitation with a free signature, then to sign the deposit. A wallet can accept one invitation only, and it cannot change it later.",
   holderBefore: "The invite code",
   holderAfter:
     " cannot apply to this wallet, because it already holds shares of the vault. An invitation works only for a wallet that holds no shares yet.",
-  signatureNote:
-    "The signature costs nothing and sends no transaction. It only proves that this wallet accepts the invitation.",
-  confirm: "Confirm the invitation",
   waitingForWallet: "Waiting for the wallet...",
   invitedBefore: "You were invited with the code",
   invitedLinked: ", and your first deposit is linked to it.",
@@ -309,7 +307,7 @@ export const referralText = {
   copy: "Copy",
   copied: "Copied",
   invited: "Friends invited",
-  // The list of the invited wallets. A row exists when the friend confirmed the invitation.
+  // The list of the invited wallets. A row exists when the friend accepted the invitation.
   friendsTitle: "Your friends",
   friendConfirmed: "Invitation confirmed",
   friendDeposited: "Deposited",
@@ -324,8 +322,8 @@ export const referralText = {
   statusPending: "Waiting for payout",
   serviceDown:
     "The invite service is not available right now. Please try again later. Your position, deposits and withdrawals do not depend on it.",
-  // Error lines of a confirmation or of a new invite link, from the refusal code of the service.
-  claimExpired: "This confirmation took too long to reach us. Please confirm the invitation again.",
+  // Error lines of an invitation or of a new invite link, from the refusal code of the service.
+  claimExpired: "This signature took too long to reach us. Please try again.",
   linkExpired: "This signature took too long to reach us. Please create your invite link again.",
   signatureInvalid:
     "We could not match this signature to your wallet. Please check that the right wallet is connected, then try again.",
@@ -494,6 +492,25 @@ export const amountText = {
   tooManyDecimals: (symbol: string, decimals: number) =>
     `${symbol} amounts have ${decimals} decimals at most.`,
   zero: "Please enter an amount above zero.",
+};
+
+// The invite code of the link, in the check view of a first deposit.
+export const inviteStepText = {
+  title: (code: string) => `Invite code ${code}`,
+  accept:
+    "Your wallet will ask you to sign twice: first to accept this invitation, then to send your deposit. The first signature is free and sends no transaction.",
+  // The invite service or the share read gave no answer, so the app does not ask for the signature.
+  unknown:
+    "We cannot check this invite code right now, so it will not apply if you deposit now. An invitation works only before a first deposit. To keep it, please go back and try again in a moment.",
+  // After the reason why the invitation was not accepted.
+  refusedAfter: "An invitation works only before a first deposit. If you deposit without it, it cannot apply later.",
+  skip: "Deposit without the invitation",
+  // A failure with no reason from the wallet or from the invite service. The deposit did not start.
+  failed: "We could not confirm this invitation, and nothing was sent. You can try again.",
+  signing: "Waiting for your signature in the wallet to accept the invitation",
+  // The invitation is accepted, and the wallet did not sign the deposit yet.
+  accepted: (code: string) =>
+    `Your invitation with the code ${code} is confirmed. Please continue in your wallet to sign your deposit.`,
 };
 
 export const txPreviewText = {

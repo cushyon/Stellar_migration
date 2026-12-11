@@ -31,6 +31,7 @@ import {
   amountText,
   contractErrorText,
   exitInKindText,
+  inviteStepText,
   readText,
   submissionErrorText,
   transferFormText,
@@ -46,6 +47,7 @@ import { VaultPositionPanel } from "@/components/VaultPositionPanel";
 import { StellarVaultChart } from "@/components/StellarVaultChart";
 import { UserPositionChart } from "@/components/UserPositionChart";
 import {
+  fetchReferralSummary,
   fetchStrategyEvents,
   type VaultStats,
   type UserPosition,
@@ -56,7 +58,9 @@ import { AllocationBar } from "@/components/AllocationBar";
 import { VaultDetailsPanel } from "@/components/VaultDetailsPanel";
 import { StrategyActivity } from "@/components/StrategyActivity";
 import { ReferralCard } from "@/components/ReferralCard";
-import { TxPreviewPanel, type PayoutAsset, type TxProgress } from "@/components/TxPreviewPanel";
+import { TxPreviewPanel, type InvitePreview, type PayoutAsset, type TxProgress } from "@/components/TxPreviewPanel";
+import { inviteState } from "@/lib/referralDepositStep";
+import { acceptInvitation } from "@/services/referralSigning";
 import { TrustlineStep } from "@/components/TrustlineStep";
 import { ExitInKindOffer, payoutWords } from "@/components/ExitInKindOffer";
 import { useExitInKindOffer } from "@/hooks/useExitInKindOffer";
@@ -206,6 +210,8 @@ function VaultPerformancePanel({
   latestRun,
   onchain,
   indexerUp,
+  inviteCode,
+  inviteVersion,
 }: {
   config: StellarVaultConfig;
   stats: VaultStats | null;
@@ -213,6 +219,10 @@ function VaultPerformancePanel({
   latestRun: StrategyRun | null;
   onchain: VaultOnchainState;
   indexerUp: boolean | null;
+  /** The invite code of the link, until the wallet accepts it or deposits without it. */
+  inviteCode: string | null;
+  /** A new value tells the invite card to read its facts again. */
+  inviteVersion: number;
 }) {
   const symbol = config.asset.symbol;
   const decimals = config.asset.decimals;
@@ -224,7 +234,6 @@ function VaultPerformancePanel({
     onchain.snapshot?.state.config,
     config.safeSymbol
   );
-  const [pendingRef, setPendingRef] = usePendingReferral();
   // The last trade the vault actually accepted, not a promised cadence.
   const lastRebalance = lastAcceptedTrade(runs);
   // One measure only: the return since the first snapshot of the vault.
@@ -319,22 +328,15 @@ function VaultPerformancePanel({
           address={address}
           shareDecimals={config.shareDecimals}
           shares={onchain.snapshot?.position?.shares}
-          pendingCode={pendingRef}
-          onClaimed={() => {
-            setPendingRef(null);
-            try {
-              window.localStorage.removeItem(refStorageKey());
-            } catch {
-              // a browser that refuses storage still works
-            }
-          }}
+          pendingCode={inviteCode}
+          reloadKey={inviteVersion}
         />
       </div>
     </div>
   );
 }
 
-/** Where the referral code of the link waits until the wallet confirms it. One key for each network. */
+/** Where the referral code of the link waits for the first deposit of the wallet. One key for each network. */
 const refStorageKey = () => `cushion.referral.code.${getNetworkConfig().network}`;
 
 /**
@@ -414,8 +416,16 @@ function UserPerformancePanel({
 }
 
 /* ── Deposit / Withdraw form ── */
-/** A line over the figures of a preview, and a title in place of the default one. */
-type PreviewExtras = { note: string | null; noteTone?: "warning" | "info"; title?: string | null };
+/**
+ * A line over the figures of a preview, and a title in place of the default one. `invite`: the
+ * invite code of the link for this deposit. With no value, the preview reads it again.
+ */
+type PreviewExtras = {
+  note: string | null;
+  noteTone?: "warning" | "info";
+  title?: string | null;
+  invite?: InvitePreview | null;
+};
 
 type TxFlow =
   | { step: "idle" }
@@ -445,11 +455,17 @@ function DepositWithdrawForm({
   config,
   onchain,
   ui,
+  inviteCode,
+  onInviteSettled,
 }: {
   config: StellarVaultConfig;
   onchain: VaultOnchainState;
   /** The actions that work in the state of the vault. */
   ui: VaultUiState;
+  /** The invite code of the link. The first deposit of the wallet asks for its signature. */
+  inviteCode: string | null;
+  /** The wallet accepted the code, or it deposited without it. */
+  onInviteSettled: () => void;
 }) {
   const symbol = config.asset.symbol;
   const decimals = config.asset.decimals;
@@ -547,12 +563,35 @@ function DepositWithdrawForm({
     refreshVaultOnchainState();
   };
 
+  // The invite code of the link applies only to the first deposit of a wallet. The shares come
+  // from a new read, and the invite service says whether the wallet accepted a code before.
+  // A problem here never stops a deposit: the check view then says that the code does not apply.
+  const inviteAtDeposit = async (action: VaultAction, caller: string): Promise<InvitePreview | null> => {
+    if (action !== "deposit" || !inviteCode) return null;
+    try {
+      const [shares, service] = await Promise.all([readShares(config.contractId, caller), fetchReferralSummary(caller)]);
+      const state = inviteState({
+        code: inviteCode,
+        shares: shares.ok ? shares.value : null,
+        service: service.ok
+          ? { ownCode: service.data.code, acceptedCode: service.data.referredBy?.code ?? null }
+          : null,
+      });
+      return state.kind === "accept" || state.kind === "unknown" ? state : null;
+    } catch {
+      return { kind: "unknown", code: inviteCode };
+    }
+  };
+
   // Build and simulate. The wallet does not open here.
   const review = async (action: VaultAction, request: VaultCallRequest, extras: PreviewExtras) => {
     setFlow({ step: "building" });
     try {
-      const call = await buildVaultCall(action, request);
-      setFlow({ step: "preview", call, request, ...extras });
+      const [call, invite] = await Promise.all([
+        buildVaultCall(action, request),
+        extras.invite !== undefined ? extras.invite : inviteAtDeposit(action, request.caller),
+      ]);
+      setFlow({ step: "preview", call, request, ...extras, invite });
     } catch (e) {
       setFlow({ step: "idle" });
       setResult({ tone: "error", message: messageOf(e), hash: null });
@@ -712,13 +751,43 @@ function DepositWithdrawForm({
       : txStatusText.confirmed;
   };
 
-  const handleContinue = async () => {
+  // `skipInvite`: the customer sends the deposit with no invitation, after a refusal.
+  const handleContinue = async (skipInvite = false) => {
     if (flow.step !== "preview" || !address) return;
     const { call, request, title } = flow;
     const { action } = call.preview;
+    const invite = flow.invite ?? null;
     if (Date.now() / 1000 > call.preview.validUntil - MIN_SECONDS_TO_SIGN) {
-      await review(action, request, { note: txPreviewText.refreshed, title });
+      await review(action, request, { note: txPreviewText.refreshed, title, invite: skipInvite ? null : undefined });
       return;
+    }
+
+    // First deposit with an invite code: the wallet signs the invitation, then the deposit.
+    // A deposit never starts while the customer does not know what happened to the invitation.
+    let acceptedCode: string | null = null;
+    if (invite && invite.kind !== "unknown" && !skipInvite) {
+      const { code } = invite;
+      setFlow({
+        step: "running",
+        call,
+        request,
+        title,
+        note: null,
+        invite: { kind: "accept", code },
+        progress: { phase: "invitation", hash: null },
+      });
+      const answer = await acceptInvitation(config.contractId, address, code);
+      if (!answer.ok) {
+        setFlow({ step: "preview", call, request, title, note: null, invite: { kind: "refused", code, reason: answer.text } });
+        return;
+      }
+      acceptedCode = code;
+      onInviteSettled();
+      // The signature took time. A preview near its end is built again, and the next click signs it.
+      if (Date.now() / 1000 > call.preview.validUntil - MIN_SECONDS_TO_SIGN) {
+        await review(action, request, { note: inviteStepText.accepted(code), noteTone: "info", title, invite: null });
+        return;
+      }
     }
 
     setFlow({ step: "running", call, request, title, note: null, progress: { phase: "signing", hash: null } });
@@ -726,6 +795,19 @@ function DepositWithdrawForm({
     try {
       signed = await signVaultCall(call.transaction, address);
     } catch (e) {
+      if (acceptedCode) {
+        // The invitation is accepted and the deposit is not signed: the check view stays open.
+        setFlow({
+          step: "preview",
+          call,
+          request,
+          title,
+          note: inviteStepText.accepted(acceptedCode),
+          noteTone: "info",
+          invite: null,
+        });
+        return;
+      }
       setFlow({ step: "idle" });
       setResult({ tone: "error", message: messageOf(e), hash: null });
       return;
@@ -744,6 +826,8 @@ function DepositWithdrawForm({
 
     if (outcome.kind === "success") {
       setInputAmount("");
+      // After a deposit the wallet holds shares, so the invite code of the link cannot apply any more.
+      if (action === "deposit" && inviteCode) onInviteSettled();
       // tx -> indexer cron -> API poll takes up to ~45s; burst-refresh so the
       // dashboard picks the new snapshot up as soon as the indexer writes it.
       refreshVaultDataAfterTx();
@@ -938,8 +1022,10 @@ function DepositWithdrawForm({
           title={flow.title}
           note={flow.step === "preview" ? flow.note : null}
           noteTone={flow.noteTone}
+          invite={flow.invite ?? null}
           progress={flow.step === "running" ? flow.progress : null}
-          onContinue={handleContinue}
+          onContinue={() => void handleContinue()}
+          onSkipInvite={() => void handleContinue(true)}
           onBack={() => setFlow({ step: "idle" })}
         />
       )}
@@ -1035,6 +1121,18 @@ export default function StellarVaultPage(props: {
   const depositCap = onchain.snapshot?.state.depositCap;
 
   const [activeTab, setActiveTab] = useState<ContentTab>("VaultPerformance");
+  // The invite code of the link, for the invite card and for the first deposit.
+  const [inviteCode, setInviteCode] = usePendingReferral();
+  const [inviteVersion, setInviteVersion] = useState(0);
+  const settleInvite = () => {
+    setInviteCode(null);
+    try {
+      window.localStorage.removeItem(refStorageKey());
+    } catch {
+      // a browser that refuses storage still works
+    }
+    setInviteVersion((version) => version + 1);
+  };
 
   if (!vaultConfig) {
     const known = getNetworkConfig().vaults[0];
@@ -1091,6 +1189,8 @@ export default function StellarVaultPage(props: {
             latestRun={latestRuns[0] ?? null}
             onchain={onchain}
             indexerUp={indexerUp}
+            inviteCode={inviteCode}
+            inviteVersion={inviteVersion}
           />
         )}
         {activeTab === "UserPerformance" && (
@@ -1105,7 +1205,13 @@ export default function StellarVaultPage(props: {
             safeSymbol={vaultConfig.safeSymbol}
             depositCap={depositCap?.ok ? formatUnits(depositCap.value, vaultConfig.asset.decimals) : null}
           />
-          <DepositWithdrawForm config={vaultConfig} onchain={onchain} ui={ui} />
+          <DepositWithdrawForm
+            config={vaultConfig}
+            onchain={onchain}
+            ui={ui}
+            inviteCode={inviteCode}
+            onInviteSettled={settleInvite}
+          />
         </div>
       </div>
     </div>

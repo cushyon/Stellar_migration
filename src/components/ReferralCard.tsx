@@ -4,30 +4,22 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ExternalLink, Gift } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ExpandableLine } from "@/components/ExpandableLine";
-import { explorerTxUrl, getNetworkConfig } from "@/config/networkConfig";
+import { explorerTxUrl } from "@/config/networkConfig";
 import { readText, referralText, transferFormText } from "@/content/customerText";
 import { formatQty, shortAddress } from "@/lib/format";
-import {
-  referralMessageMatches,
-  referralRefusalText,
-  rewardStatus,
-  type ReferralMessage,
-} from "@/lib/referralMessageCheck";
-import { assertWalletNetwork } from "@/services/walletSigning";
+import { inviteState } from "@/lib/referralDepositStep";
+import { referralRefusalText, rewardStatus } from "@/lib/referralMessageCheck";
+import { signReferralText } from "@/services/referralSigning";
 import type { Read } from "@/services/vaultReads";
 import {
   fetchLinkMessage,
   fetchReferralCode,
-  fetchReferralMessage,
   fetchReferralSummary,
   fetchReferrerShareBps,
-  postReferralClaim,
   postReferralLink,
   type IndexerAnswer,
   type ReferralSummary,
 } from "@/services/indexer";
-
-const ZERO = BigInt(0);
 
 /** A rate in basis points as a percent, e.g. 2000 gives "20" and 1250 gives "12.5". */
 const pctText = (bps: number) => String(bps / 100);
@@ -46,10 +38,11 @@ export type LinkState =
   | { kind: "create"; busy: boolean; error: string | null }
   | { kind: "unavailable" };
 
-/** A code from the `?ref=` of the URL. "holder": the wallet holds shares, so the code cannot apply. */
-export type PendingInvite =
-  | { kind: "confirm"; code: string; busy: boolean; error: string | null }
-  | { kind: "holder"; code: string };
+/**
+ * A code from the `?ref=` of the URL. "accept": it applies with the first deposit, and the check
+ * view of that deposit asks for the signature. "holder": the wallet holds shares, so it cannot apply.
+ */
+export type PendingInvite = { kind: "accept"; code: string } | { kind: "holder"; code: string };
 
 export interface RewardRow {
   id: number;
@@ -78,38 +71,10 @@ export interface ReferralCardFacts {
   rows: RewardRow[];
 }
 
-/** Signs a referral text after the checks. Returns the signature, or the text of the problem. */
-async function signReferralText(
-  message: string,
-  expected: ReferralMessage,
-  address: string
-): Promise<{ ok: true; signature: string } | { ok: false; text: string }> {
-  const { network, networkPassphrase } = getNetworkConfig();
-  if (!referralMessageMatches(message, expected, network)) return { ok: false, text: referralText.messageMismatch };
-  const claim = expected.kind === "claim";
-  try {
-    await assertWalletNetwork();
-  } catch (e) {
-    // Our own text: the wallet is on another network.
-    return { ok: false, text: e instanceof Error ? e.message : referralText.noSignature };
-  }
-  try {
-    const { StellarWalletsKit } = await import("@creit-tech/stellar-wallets-kit");
-    const { signedMessage } = await StellarWalletsKit.signMessage(message, { networkPassphrase, address });
-    if (signedMessage) return { ok: true, signature: signedMessage };
-  } catch (e) {
-    // The kit answers code -3 for a wallet that cannot sign a message. The text of the wallet is not ours.
-    const raw = e as { code?: unknown; message?: unknown } | null;
-    if (raw?.code === -3 && typeof raw.message === "string" && /support/i.test(raw.message)) {
-      return { ok: false, text: claim ? referralText.cannotSignMessage : referralText.cannotSignMessageLink };
-    }
-  }
-  return { ok: false, text: claim ? referralText.noSignature : referralText.noSignatureLink };
-}
-
 /**
  * Invite card. The vault contract knows nothing about referrals: a referred wallet signs a text
- * that names the code, and the invite service keeps the binding with its signature. Each fact
+ * that names the code, and the invite service keeps the binding with its signature. The check
+ * view of the first deposit asks for this signature, so the card has no step for it. Each fact
  * shows only when the service answered.
  */
 export function ReferralCard({
@@ -119,7 +84,7 @@ export function ReferralCard({
   shareDecimals,
   shares,
   pendingCode,
-  onClaimed,
+  reloadKey,
 }: {
   /** Slug of the dashboard route, for the invite link. */
   vaultId: string;
@@ -130,14 +95,14 @@ export function ReferralCard({
   shareDecimals: number;
   /** The shares of the wallet, read onchain. An invitation applies only with 0 shares. */
   shares: Read<bigint> | undefined;
-  /** Code read from the `?ref=` of the URL, waiting for a signature. */
+  /** Code read from the `?ref=` of the URL, waiting for the first deposit. */
   pendingCode: string | null;
-  onClaimed: () => void;
+  /** A new value reads the facts again, e.g. after the wallet accepted an invitation. */
+  reloadKey: number;
 }) {
   const [summary, setSummary] = useState<IndexerAnswer<ReferralSummary> | null>(null);
   const [link, setLink] = useState<LinkState>({ kind: "loading" });
   const [copied, setCopied] = useState(false);
-  const [claim, setClaim] = useState<{ busy: boolean; error: string | null }>({ busy: false, error: null });
   // The rate of the headline, also for a visitor with no wallet.
   const [publicShareBps, setPublicShareBps] = useState<number | null>(null);
 
@@ -170,9 +135,13 @@ export function ReferralCard({
   useEffect(() => {
     setSummary(null);
     setLink({ kind: "loading" });
-    setClaim({ busy: false, error: null });
     void load();
   }, [load]);
+
+  // The facts change when the wallet accepts an invitation in the check view of a deposit.
+  useEffect(() => {
+    if (reloadKey > 0) void load();
+  }, [reloadKey, load]);
 
   const copy = async () => {
     if (link.kind !== "ready") return;
@@ -206,28 +175,6 @@ export function ReferralCard({
       return;
     }
     setLink({ kind: "ready", link: linkOf(made.data.code) });
-  };
-
-  const confirm = async () => {
-    if (!address || !pendingCode) return;
-    setClaim({ busy: true, error: null });
-    const fail = (error: string) => setClaim({ busy: false, error });
-    const asked = await fetchReferralMessage(contractId, address, pendingCode);
-    if (!asked.ok) return fail(referralRefusalText(asked, "claim"));
-    const expected = { kind: "claim", wallet: address, vault: contractId, code: pendingCode } as const;
-    const signed = await signReferralText(asked.data.message, expected, address);
-    if (!signed.ok) return fail(signed.text);
-    const sent = await postReferralClaim({
-      vault: contractId,
-      address,
-      code: pendingCode,
-      issuedAt: asked.data.issuedAt,
-      signature: signed.signature,
-    });
-    if (!sent.ok) return fail(referralRefusalText(sent, "claim"));
-    setClaim({ busy: false, error: null });
-    onClaimed();
-    await load();
   };
 
   const connectWallet = async () => {
@@ -269,13 +216,12 @@ export function ReferralCard({
   };
 
   // The box shows only when the service answered with no invitation, and the shares are known.
-  let pending: PendingInvite | null = null;
-  if (pendingCode && facts && !facts.referredBy && shares?.ok) {
-    pending =
-      shares.value > ZERO
-        ? { kind: "holder", code: pendingCode }
-        : { kind: "confirm", code: pendingCode, busy: claim.busy, error: claim.error };
-  }
+  const invite = inviteState({
+    code: pendingCode,
+    shares: shares?.ok ? shares.value : null,
+    service: answered && { ownCode: answered.code, acceptedCode: answered.referredBy?.code ?? null },
+  });
+  const pending: PendingInvite | null = invite.kind === "accept" || invite.kind === "holder" ? invite : null;
 
   return (
     <ReferralCardView
@@ -289,16 +235,12 @@ export function ReferralCard({
       copied={copied}
       onCopy={() => void copy()}
       onCreate={() => void createLink()}
-      onConfirm={() => void confirm()}
     />
   );
 }
 
 const cta =
   "h-10 shrink-0 rounded-full px-5 text-white bg-[linear-gradient(90deg,#091BCD_0%,#123FFC_35%,#0B3FE8_64%,#4571F4_100%)] disabled:opacity-50";
-// For the second action, when the card already has its main button.
-const quiet =
-  "h-10 shrink-0 rounded-full bg-[#343c52] px-5 text-gray-100 hover:bg-[#3d4661] disabled:opacity-50";
 
 /** One figure of the wallet: a label, then its value. The values of a row start on one line. */
 function Figure({ label, value, unit }: { label: string; value: string; unit?: string }) {
@@ -350,7 +292,6 @@ export function ReferralCardView({
   onConnect,
   onCopy,
   onCreate,
-  onConfirm,
 }: {
   connected: boolean;
   /** The rate of the headline. Null: the service gave no rate, so the headline names no figure. */
@@ -364,7 +305,6 @@ export function ReferralCardView({
   onConnect?: () => void;
   onCopy?: () => void;
   onCreate?: () => void;
-  onConfirm?: () => void;
 }) {
   const [howOpen, setHowOpen] = useState(false);
   const pct = facts?.sharePct ?? sharePct;
@@ -372,27 +312,18 @@ export function ReferralCardView({
   return (
     <section className="rounded-[20px] bg-neutral-900">
       <div className="p-5 lg:p-7">
-        {/* A code from the link, not yet confirmed by a signature. */}
+        {/* A code from the link. The check view of the first deposit asks for the signature. */}
         {pending && (
           <div
-            className={`mb-6 flex flex-col gap-2 rounded-2xl border px-4 py-4 ${
-              pending.kind === "confirm" ? "border-[#7CBBFF]/40 bg-[#123FFC]/10" : "border-[#2a3142] bg-[#2a3142]/40"
+            className={`mb-6 rounded-2xl border px-4 py-4 ${
+              pending.kind === "accept" ? "border-[#7CBBFF]/40 bg-[#123FFC]/10" : "border-[#2a3142] bg-[#2a3142]/40"
             }`}
           >
             <p className="text-sm leading-6 text-gray-200">
-              {pending.kind === "confirm" ? referralText.arrivedBefore : referralText.holderBefore}{" "}
+              {pending.kind === "accept" ? referralText.arrivedBefore : referralText.holderBefore}{" "}
               <span className="font-semibold text-gray-100">{pending.code}</span>
-              {pending.kind === "confirm" ? referralText.arrivedAfter : referralText.holderAfter}
+              {pending.kind === "accept" ? referralText.arrivedAfter : referralText.holderAfter}
             </p>
-            {pending.kind === "confirm" && (
-              <>
-                <p className="text-xs leading-5 text-gray-400">{referralText.signatureNote}</p>
-                <Button onClick={onConfirm} disabled={pending.busy} className={`${cta} mt-1 w-full sm:w-auto sm:self-start`}>
-                  {pending.busy ? referralText.waitingForWallet : referralText.confirm}
-                </Button>
-                {pending.error && <p className="text-xs leading-5 text-red-400">{pending.error}</p>}
-              </>
-            )}
           </div>
         )}
 
@@ -441,7 +372,7 @@ export function ReferralCardView({
               )}
               {link.kind === "create" && (
                 <ActionRow title={referralText.createTitle} note={referralText.createText} error={link.error}>
-                  <Button onClick={onCreate} disabled={link.busy} className={pending?.kind === "confirm" ? quiet : cta}>
+                  <Button onClick={onCreate} disabled={link.busy} className={cta}>
                     {link.busy ? referralText.waitingForWallet : referralText.createButton}
                   </Button>
                 </ActionRow>
