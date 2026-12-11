@@ -8,7 +8,7 @@ Strategy vaults with a value floor on Stellar. This repo contains:
 - A **strategy engine** - Python service that computes the target allocation, with its backtest
 - **Safeguard checks** - scripts that check the onchain safeguards against a deployed vault
 
-**Security status.** The contracts have had no independent security audit yet. The vault has a deposit cap. The admin can replace the code of the vault until it calls `lock_code` (see [Upgrade and code lock](#upgrade-and-code-lock)).
+**Security status.** The contracts have had no independent security audit yet. The admin can replace the code of the vault until it calls `lock_code` (see [Upgrade and code lock](#upgrade-and-code-lock)).
 
 ## Architecture overview
 
@@ -387,7 +387,6 @@ The vault is on Stellar mainnet since 2026-12-10 (ledger 65,921,949). Its code i
 | Operator (keeper) | `GDBYYKWUDSNWGNYGSNR7NKNGFQMC4XDJEDYVSZSFAMLCDNP4EIIUXXSP` |
 | Guardian | `GAYSOWGMKJQA3XGELTADMTD3ANYU443QVMTABV2QNNWZFCMHOWGUS6L5` |
 | Fee recipient | `GA2LKQIDGTEVPRMDDZQYAMI6ZPNSVWPKV7DQUIKQFJZ6Y4R2UONWHP66` |
-| Deposit cap | 100,000 XLM |
 
 The config values of the deployment are in `deployment/vault-params.mainnet.json`. The first epoch started on 2026-12-10 with `start_epoch`, signed by two of the three admin signers (transaction `1f1a0af4ea0bfc12971763207eeef204db948a2ff1114be68caf60aa5badd0db`).
 
@@ -419,7 +418,7 @@ stellar contract invoke --id CAWBKLJGJ7LHFHV47D2YLFGSSBVNWV73V5Q5A4WMBPLHBAQCNWQ
 
 **Trust on mainnet.**
 
-- The contracts have had no independent security audit yet. The deposit cap limits the value in the vault.
+- The contracts have had no independent security audit yet.
 - The admin is an account with three signers of weight 1 and a threshold of 2, so each admin call needs two signatures. The admin can change the config and the roles, and it can replace the code of the vault. `code_locked()` gives `false`.
 - The issuer of USDC can freeze a USDC balance (its account has the flag "revocable"). It cannot take a balance back (no flag "clawback"). Flags read on 2026-12-10.
 - Aquarius can stop the swaps of the pool and can replace the pool code (see [Adapters](#adapters)).
