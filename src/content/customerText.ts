@@ -289,11 +289,9 @@ export const referralText = {
     "Your friend opens your link and makes a first deposit. Just before it, their wallet asks them to accept your invitation with a free signature.",
   // The code of the link, for a wallet with no shares. The check view of the first deposit asks for the signature.
   arrivedBefore: "You arrived with the invite code",
-  arrivedAfter:
-    ". It applies with your first deposit: your wallet will ask you to accept the invitation with a free signature, then to sign the deposit. A wallet can accept one invitation only, and it cannot change it later.",
+  arrivedAfter: ". It applies with your first deposit.",
   holderBefore: "The invite code",
-  holderAfter:
-    " cannot apply to this wallet, because it already holds shares of the vault. An invitation works only for a wallet that holds no shares yet.",
+  holderAfter: " cannot apply to this wallet, because it already holds shares of the vault.",
   waitingForWallet: "Waiting for the wallet...",
   invitedBefore: "You were invited with the code",
   invitedLinked: ", and your first deposit is linked to it.",
@@ -496,14 +494,13 @@ export const amountText = {
 
 // The invite code of the link, in the check view of a first deposit.
 export const inviteStepText = {
-  title: (code: string) => `Invite code ${code}`,
-  accept:
-    "Your wallet will ask you to sign twice: first to accept this invitation, then to send your deposit. The first signature is free and sends no transaction.",
+  // The row of the check view, with the code as its value.
+  label: "Invite code",
   // The invite service or the share read gave no answer, so the app does not ask for the signature.
-  unknown:
-    "We cannot check this invite code right now, so it will not apply if you deposit now. An invitation works only before a first deposit. To keep it, please go back and try again in a moment.",
+  unknown: (code: string) =>
+    `We cannot check the invite code ${code} right now. If you deposit now, it cannot apply later.`,
   // After the reason why the invitation was not accepted.
-  refusedAfter: "An invitation works only before a first deposit. If you deposit without it, it cannot apply later.",
+  refusedAfter: "If you deposit without the invitation, it cannot apply later.",
   skip: "Deposit without the invitation",
   // A failure with no reason from the wallet or from the invite service. The deposit did not start.
   failed: "We could not confirm this invitation, and nothing was sent. You can try again.",

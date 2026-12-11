@@ -2,7 +2,7 @@
 
 import type { ReactNode } from "react";
 import Image from "next/image";
-import { ArrowDown, Check, Gift, Loader2 } from "lucide-react";
+import { ArrowDown, Check, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { explorerTxUrl } from "@/config/networkConfig";
 import { inviteStepText, networkNameText, readText, txPreviewText, txStatusText } from "@/content/customerText";
@@ -256,28 +256,15 @@ export function TxPreviewPanel({
           value={`${formatUnits(preview.fee, XLM_DECIMALS)} XLM`}
         />
         <DetailRow label={txPreviewText.network} value={networkNameText[preview.network]} />
+        {invite && invite.kind !== "unknown" && <DetailRow label={inviteStepText.label} value={invite.code} />}
       </dl>
 
-      {invite && (
-        <div
-          className={`rounded-xl border px-3 py-2.5 text-xs leading-5 ${
-            invite.kind === "accept"
-              ? "border-[#7CBBFF]/40 bg-[#123FFC]/10 text-gray-300"
-              : "border-yellow-500/30 bg-yellow-500/10 text-yellow-200"
-          }`}
-        >
-          <p className="flex items-center gap-2 text-sm font-medium text-gray-100">
-            <Gift size={14} className="shrink-0 text-[#7CBBFF]" aria-hidden />
-            {inviteStepText.title(invite.code)}
-          </p>
-          <p className="mt-1">
-            {invite.kind === "accept"
-              ? inviteStepText.accept
-              : invite.kind === "unknown"
-                ? inviteStepText.unknown
-                : `${invite.reason} ${inviteStepText.refusedAfter}`}
-          </p>
-        </div>
+      {invite && invite.kind !== "accept" && (
+        <p className="rounded-xl border border-yellow-500/30 bg-yellow-500/10 px-3 py-2 text-xs leading-5 text-yellow-200">
+          {invite.kind === "unknown"
+            ? inviteStepText.unknown(invite.code)
+            : `${invite.reason} ${inviteStepText.refusedAfter}`}
+        </p>
       )}
 
       <div className="grow" />
