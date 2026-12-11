@@ -556,11 +556,12 @@ function DepositWithdrawForm({
     safeAsset: safeAsset ? { contractId: safeAsset.contractId, symbol: safeAsset.symbol } : undefined,
   });
 
-  const finish = (next: TxResult) => {
+  const finish = (next: TxResult, ledger?: number) => {
     setFlow({ step: "idle" });
     setResult(next);
-    // One new batch of reads after each transaction, also after a failed one.
-    refreshVaultOnchainState();
+    // One new batch of reads after each transaction, also after a failed one. With the ledger of
+    // the transaction, the batch is not older than the transaction.
+    refreshVaultOnchainState(ledger);
   };
 
   // The invite code of the link applies only to the first deposit of a wallet. The shares come
@@ -711,7 +712,7 @@ function DepositWithdrawForm({
       return;
     }
     if (outcome.kind === "success") {
-      refreshVaultOnchainState();
+      refreshVaultOnchainState(outcome.ledger);
       // Step 2: the withdrawal itself, with its own check view.
       await reviewAllShares("redeemInKind", { note: trustlineText.done(code), noteTone: "info", title: txPreviewText.stepTwo });
     } else if (outcome.kind === "expired") {
@@ -725,7 +726,7 @@ function DepositWithdrawForm({
         : codes.includes("changeTrustLowReserve")
           ? trustlineText.lowReserveRefused(code)
           : trustlineText.failed(code);
-      finish({ tone: "error", message, hash });
+      finish({ tone: "error", message, hash }, outcome.ledger);
     }
   };
 
@@ -831,13 +832,13 @@ function DepositWithdrawForm({
       // tx -> indexer cron -> API poll takes up to ~45s; burst-refresh so the
       // dashboard picks the new snapshot up as soon as the indexer writes it.
       refreshVaultDataAfterTx();
-      finish({ tone: "success", message: confirmedText(call.preview, address, outcome.found), hash });
+      finish({ tone: "success", message: confirmedText(call.preview, address, outcome.found), hash }, outcome.ledger);
     } else if (outcome.kind === "expired") {
       finish({ tone: "error", message: submissionErrorText.expired, hash: null });
     } else if (outcome.kind === "unknown") {
       finish({ tone: "info", message: txStatusText.resultUnknown, hash });
     } else if (outcome.error?.kind === "contract") {
-      finish({ tone: "error", message: vaultErrorText(outcome.error, "ledger", action, request), hash });
+      finish({ tone: "error", message: vaultErrorText(outcome.error, "ledger", action, request), hash }, outcome.ledger);
     } else {
       // No contract error in the result: a new simulation tells a changed state from a refusal.
       try {

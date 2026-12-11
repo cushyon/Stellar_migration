@@ -14,6 +14,7 @@ import {
   readVaultGovernance,
   readVaultSnapshot,
   readView,
+  snapshotIsBehind,
   vaultIdentityProblem,
   type Read,
   type Simulate,
@@ -271,6 +272,31 @@ describe("readVaultSnapshot", () => {
     expect(snapshot.position?.shares).toEqual({ ok: true, value: BigInt(0) });
     expect(snapshot.position?.value).toEqual({ ok: true, value: BigInt(0) });
     expect(calls).not.toContain(`${VAULT}.preview_redeem`);
+  });
+
+  it("names the oldest ledger of its answers, so a batch from before a transaction is seen", async () => {
+    const answers = v3Answers();
+    // One node of the RPC is two ledgers late for one read.
+    const ledgers: Record<string, number> = { [`${VAULT}.total_assets`]: 118 };
+    const simulate: Simulate = async (contractId, method) => {
+      const key = `${contractId}.${method}`;
+      const answer = answers[key];
+      if (!answer) throw new Error(`no answer for ${key}`);
+      return { ...answer, latestLedger: ledgers[key] ?? 120 };
+    };
+    const snapshot = await readVaultSnapshot(VAULT, OWNER, simulate);
+    expect(snapshot.ledger).toBe(118);
+    expect(snapshotIsBehind(snapshot, 118)).toBe(false);
+    expect(snapshotIsBehind(snapshot, 119)).toBe(true);
+  });
+
+  it("names no ledger when no read answers, and such a batch counts as behind", async () => {
+    const simulate: Simulate = async () => {
+      throw new Error("the RPC gives no answer");
+    };
+    const snapshot = await readVaultSnapshot(VAULT, null, simulate);
+    expect(snapshot.ledger).toBeNull();
+    expect(snapshotIsBehind(snapshot, 1)).toBe(true);
   });
 
   it("gives no value, and not 0, when the read of the shares fails", async () => {

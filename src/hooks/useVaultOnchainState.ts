@@ -7,6 +7,7 @@ import {
   baseAssetContractId,
   checkVaultIdentity,
   readVaultSnapshot,
+  snapshotIsBehind,
   type Read,
   type VaultSnapshot,
 } from "@/services/vaultReads";
@@ -25,12 +26,18 @@ export interface VaultOnchainState {
 const EMPTY: VaultOnchainState = { snapshot: null, account: null, identityProblem: null, readAt: null };
 
 const REFRESH_MS = 60_000;
+// A batch that is older than the last transaction is read again, after each of these waits.
+// Four more batches at most: the RPC limits the number of requests.
+const BEHIND_WAITS_MS = [1_000, 2_000, 3_000, 4_000];
 
-const listeners = new Set<() => void>();
+const listeners = new Set<(minLedger?: number) => void>();
 
-/** One new batch of reads. The form calls it after each transaction. */
-export function refreshVaultOnchainState(): void {
-  listeners.forEach((load) => load());
+/**
+ * One new batch of reads. The form calls it after each transaction, with the ledger of that
+ * transaction: the page then shows a state that is not older than the transaction.
+ */
+export function refreshVaultOnchainState(minLedger?: number): void {
+  listeners.forEach((load) => load(minLedger));
 }
 
 /**
@@ -52,19 +59,41 @@ export function useVaultOnchainState(
     let active = true;
     let run = 0;
     let lastStart = 0;
+    // The ledger of the last transaction that the form reported. A batch must not be older.
+    let neededLedger = 0;
+    // The ledger of the batch on the page.
+    let shownLedger = 0;
 
-    const load = async () => {
+    const load = async (minLedger?: number) => {
+      if (minLedger !== undefined && minLedger > neededLedger) neededLedger = minLedger;
       const mine = ++run;
-      // The start and not the end: each value of the batch is at least as new as this time.
-      const startedAt = Date.now();
-      lastStart = startedAt;
-      const [snapshot, account] = await Promise.all([
-        readVaultSnapshot(contractId, address),
-        address ? readAccountBalance(address) : Promise.resolve(null),
-      ]);
-      // An older batch that answers late does not replace a newer one.
-      if (active && mine === run) {
-        setState((previous) => ({ ...previous, snapshot, account, readAt: startedAt }));
+      for (let attempt = 0; ; attempt++) {
+        // The start and not the end: each value of the batch is at least as new as this time.
+        const startedAt = Date.now();
+        lastStart = startedAt;
+        const [snapshot, account] = await Promise.all([
+          readVaultSnapshot(contractId, address),
+          address ? readAccountBalance(address) : Promise.resolve(null),
+        ]);
+        // An older batch that answers late does not replace a newer one.
+        if (!active || mine !== run) return;
+        // A node of the RPC can answer from the ledger before the transaction: the page then
+        // reads again. A batch with no answer is read again only after a transaction, so a
+        // stopped RPC does not get more requests each minute.
+        const behind =
+          neededLedger > 0 &&
+          snapshotIsBehind(snapshot, neededLedger) &&
+          (snapshot.ledger !== null || minLedger !== undefined);
+        const again = behind && attempt < BEHIND_WAITS_MS.length;
+        const olderThanShown = snapshot.ledger !== null && snapshot.ledger < shownLedger;
+        // After the last wait the page takes the batch that it has.
+        if (!again && !olderThanShown) {
+          if (snapshot.ledger !== null) shownLedger = snapshot.ledger;
+          setState((previous) => ({ ...previous, snapshot, account, readAt: startedAt }));
+        }
+        if (!again) return;
+        await new Promise((resolve) => setTimeout(resolve, BEHIND_WAITS_MS[attempt]));
+        if (!active || mine !== run) return;
       }
     };
 

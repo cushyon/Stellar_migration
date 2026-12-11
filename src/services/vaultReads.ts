@@ -86,6 +86,17 @@ export interface VaultSnapshot {
   state: VaultStateRead;
   /** Null when no wallet is connected. */
   position: OwnerPositionRead | null;
+  /** The oldest ledger that a read of the batch answered from. Null when no read named a ledger. */
+  ledger: number | null;
+}
+
+/**
+ * True when a batch of reads can be older than a transaction of the ledger `minLedger`. A node of
+ * the RPC can answer from the ledger before, some moments after another node confirmed the
+ * transaction.
+ */
+export function snapshotIsBehind(snapshot: VaultSnapshot, minLedger: number): boolean {
+  return snapshot.ledger === null || snapshot.ledger < minLedger;
 }
 
 /** v4 only. */
@@ -259,8 +270,17 @@ function addressArg(address: string): xdr.ScVal {
 export async function readVaultSnapshot(
   contractId: string,
   owner: string | null,
-  simulate: Simulate = rpcSimulate()
+  rpcSimulation: Simulate = rpcSimulate()
 ): Promise<VaultSnapshot> {
+  // Each answer names the latest ledger of the node that gave it. The batch is as old as its
+  // oldest answer.
+  let oldest: number | null = null;
+  const simulate: Simulate = async (id, method, args) => {
+    const simulation = await rpcSimulation(id, method, args);
+    const ledger = simulation.latestLedger;
+    if (typeof ledger === "number" && ledger > 0 && (oldest === null || ledger < oldest)) oldest = ledger;
+    return simulation;
+  };
   const vault = <T>(method: string, args: xdr.ScVal[], decode: (native: unknown) => T | undefined) =>
     readView(simulate, contractId, method, args, decode);
 
@@ -306,7 +326,7 @@ export async function readVaultSnapshot(
     depositCap,
     shareValueSafe,
   };
-  if (!owner || !ownerReads) return { state, position: null };
+  if (!owner || !ownerReads) return { state, position: null, ledger: oldest };
 
   const [shares, maxDeposit, maxWithdraw, maxRedeem] = await ownerReads;
   let value: Read<bigint>;
@@ -317,7 +337,7 @@ export async function readVaultSnapshot(
   } else {
     value = await vault("preview_redeem", [nativeToScVal(shares.value, { type: "i128" })], asBigint);
   }
-  return { state, position: { owner, shares, value, maxDeposit, maxWithdraw, maxRedeem } };
+  return { state, position: { owner, shares, value, maxDeposit, maxWithdraw, maxRedeem }, ledger: oldest };
 }
 
 /** v4 reads for the vault details. On a v3 vault each one is "missing". */
